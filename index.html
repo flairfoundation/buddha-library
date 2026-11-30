@@ -4232,9 +4232,63 @@
             a.click();
         }
     </script>
-   <!-- Master Smart Patch: Auto Cloud Sync, Exact Dues, Part Payment, 2M/6M Bonus, Direct WA ID Card, Clean GST Bill & Back Button Guard -->
+ <!-- Ultimate Ready-Made Patch: Separate ID-Wise Docs Folder, Edit Time, Calendar Popup, Clean Cards & Auto Sync -->
     <script>
-        // ================= 1. लाइव ऑटो-सिंक स्टेटस बैज और स्मार्ट क्लाउड सिंक =================
+        // ================= 1. अलग ID-Wise डॉक्यूमेंट फोल्डर (आधार व फुल HD फोटो के लिए) =================
+        let studentDocsCache = {}; // Key = String(uniId) -> { photoFull, aadhaarFront, aadhaarBack }
+
+        function loadDocsCacheFromIDB() {
+            openBuddhaBigDB().then(db => {
+                const tx = db.transaction('store', 'readonly');
+                const req = tx.objectStore('store').get('student_docs_map');
+                req.onsuccess = () => {
+                    if (req.result && typeof req.result === 'object') {
+                        studentDocsCache = { ...req.result, ...studentDocsCache };
+                    }
+                };
+            }).catch(() => {});
+        }
+
+        function saveDocsCacheToIDB() {
+            openBuddhaBigDB().then(db => {
+                const tx = db.transaction('store', 'readwrite');
+                tx.objectStore('store').put(studentDocsCache, 'student_docs_map');
+            }).catch(() => {});
+        }
+
+        function saveSingleStudentDocToCloud(uniId, docObj) {
+            const key = String(uniId);
+            if (!key || !docObj) return;
+            studentDocsCache[key] = { ...(studentDocsCache[key] || {}), ...docObj };
+            saveDocsCacheToIDB();
+            if (!firebaseDbUrl) return;
+            const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+            fetch(`${base}student_docs/${key}.json`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(studentDocsCache[key])
+            }).catch(() => {});
+        }
+
+        async function fetchSingleStudentDoc(uniId) {
+            const key = String(uniId);
+            const cached = studentDocsCache[key];
+            if (cached && (cached.aadhaarFront || cached.aadhaarBack || cached.photoFull)) return cached;
+            if (!firebaseDbUrl) return cached || {};
+            try {
+                const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+                const res = await fetch(`${base}student_docs/${key}.json`);
+                const data = await res.json();
+                if (data && typeof data === 'object') {
+                    studentDocsCache[key] = { ...(studentDocsCache[key] || {}), ...data };
+                    saveDocsCacheToIDB();
+                    return studentDocsCache[key];
+                }
+            } catch (e) {}
+            return cached || {};
+        }
+
+        // ================= 2. लाइव ऑटो-सिंक स्टेटस व सुरक्षित हल्का सिंक =================
         function showSyncBadge(text, bgClass, clickableRetry) {
             let badge = document.getElementById('autoSyncStatusPill');
             if (!badge) {
@@ -4256,7 +4310,6 @@
             }
         }
 
-        // 5MB localStorage को जाम होने से बचाना और केवल बड़ी मेमोरी (IndexedDB) में सेव करना
         saveStudentsToBigDB = function(dataArray) {
             openBuddhaBigDB().then(db => {
                 const tx = db.transaction('store', 'readwrite');
@@ -4267,17 +4320,53 @@
             }
         };
 
-        // हर बदलाव पर अपने आप Firebase पर सेव करना और पक्का स्टेटस दिखाना
         syncAndSaveData = function() {
-            saveStudentsToBigDB(students);
+            const docsPatch = {};
+            let hasNewDocsToMove = false;
+
+            // हर बच्चे के भारी डॉक्यूमेंट (आधार + फुल HD फोटो) को उसकी ID के फोल्डर में सुरक्षित निकालना
+            const lightStudents = students.map(s => {
+                const key = String(s.uniId);
+                const hasHeavy = (s.photoFull && s.photoFull.length > 30) || (s.aadhaarFront && s.aadhaarFront.length > 30) || (s.aadhaarBack && s.aadhaarBack.length > 30);
+                if (hasHeavy) {
+                    const docPack = {
+                        ...(studentDocsCache[key] || {}),
+                        ...(s.photoFull ? { photoFull: s.photoFull } : {}),
+                        ...(s.aadhaarFront ? { aadhaarFront: s.aadhaarFront } : {}),
+                        ...(s.aadhaarBack ? { aadhaarBack: s.aadhaarBack } : {})
+                    };
+                    studentDocsCache[key] = docPack;
+                    docsPatch[key] = docPack;
+                    hasNewDocsToMove = true;
+                }
+                // मुख्य लिस्ट में छोटी फोटो (s.photo) हमेशा रहेगी ताकि स्क्रॉल में फोटो लगातार दिखे
+                const { photoFull, aadhaarFront, aadhaarBack, ...lightCopy } = s;
+                return lightCopy;
+            });
+
+            if (hasNewDocsToMove) saveDocsCacheToIDB();
+            saveStudentsToBigDB(lightStudents);
             updateDashboardStats();
+
             if (!firebaseDbUrl) return;
             showSyncBadge('☁️ Saving...', 'bg-blue-700', false);
-            const url = firebaseDbUrl.endsWith('/') ? firebaseDbUrl + 'library_data.json' : firebaseDbUrl + '/library_data.json';
-            fetch(url, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(students)
+            const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+
+            const uploadDocsPromise = hasNewDocsToMove
+                ? fetch(base + 'student_docs.json', {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(docsPatch)
+                })
+                : Promise.resolve({ ok: true });
+
+            uploadDocsPromise.then(docRes => {
+                if (!docRes.ok) throw new Error('Docs sync failed');
+                return fetch(base + 'library_data.json', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(lightStudents)
+                });
             }).then(res => {
                 if (res.ok) showSyncBadge('✅ Cloud Saved', 'bg-emerald-700', false);
                 else showSyncBadge('⚠️ Retry Sync', 'bg-red-600', true);
@@ -4291,28 +4380,38 @@
             showSyncBadge('☁️ Saving Ledger...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
             Promise.all([
-                fetch(base + 'personal_incomes.json', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(personalIncomes)
-                }),
-                fetch(base + 'expenses.json', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(expenses)
-                })
-            ]).then(() => {
-                showSyncBadge('✅ Ledger Saved', 'bg-emerald-700', false);
-            }).catch(() => {
-                showSyncBadge('⚠️ Retry Sync', 'bg-red-600', true);
-            });
+                fetch(base + 'personal_incomes.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(personalIncomes) }),
+                fetch(base + 'expenses.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(expenses) })
+            ]).then(() => showSyncBadge('✅ Ledger Saved', 'bg-emerald-700', false))
+              .catch(() => showSyncBadge('⚠️ Retry Sync', 'bg-red-600', true));
         };
 
-        // ================= 2. तेज़ शुरुआत, 2 महीने का विकल्प और RAM सुरक्षा =================
+        // ================= 3. हेडर सुधार, Director फोटो क्लिक बंद, 3-डॉट ऑटो-क्लोज़ व बैक बटन गार्ड =================
         displayLimit = 20;
         let _buddhaFastInitDone = false;
 
-        function injectTwoMonthOption() {
+        function applyHeaderAndUiPolish() {
+            // 1. Director के फोटो से सीधे क्लिक हटाना (अब केवल 3-डॉट मेनू से ही बदलेगा)
+            const fImg = document.getElementById('headerFounderImg');
+            if (fImg && fImg.parentElement) {
+                fImg.parentElement.removeAttribute('onclick');
+                fImg.parentElement.removeAttribute('title');
+                fImg.parentElement.classList.remove('cursor-pointer');
+            }
+
+            // 2. हेडर टेक्स्ट (BUDDHA LIBRARY, Flair Foundation, Address, Mobile) को सुंदर व पास-पास सेट करना
+            const h1 = document.querySelector('header h1');
+            if (h1 && h1.parentElement) {
+                const centerBox = h1.parentElement;
+                centerBox.classList.add('space-y-0.5');
+                centerBox.querySelectorAll('p').forEach(p => {
+                    p.classList.remove('mt-1', 'mt-0.5');
+                    p.style.marginTop = '2px';
+                    p.style.lineHeight = '1.15';
+                });
+            }
+
+            // 3. 2 Months (56 Days) विकल्प जोड़ना
             ['durationMonths', 'renewMonths'].forEach(selId => {
                 const sel = document.getElementById(selId);
                 if (sel && !sel.querySelector('option[value="2"]')) {
@@ -4325,13 +4424,23 @@
             });
         }
 
+        // बाहर कहीं भी क्लिक करने पर 3-डॉट मेनू अपने आप बंद हो जाए
+        document.addEventListener('click', function(e) {
+            const drop = document.getElementById('headerDropdown');
+            if (!drop || drop.classList.contains('hidden')) return;
+            const menuBtn = document.querySelector('header button[onclick="toggleHeaderMenu()"]');
+            if (!drop.contains(e.target) && (!menuBtn || !menuBtn.contains(e.target))) {
+                drop.classList.add('hidden');
+            }
+        });
+
         const _origInitSystem = initSystem;
         initSystem = function() {
             if (_buddhaFastInitDone) return;
             _buddhaFastInitDone = true;
-            injectTwoMonthOption();
+            loadDocsCacheFromIDB();
+            applyHeaderAndUiPolish();
             _origInitSystem();
-            // Back बटन दबाने पर ऐप तुरंत बंद न हो इसके लिए हिस्ट्री स्टेट जोड़ना
             try { history.pushState({ appOpen: true }, ''); } catch (e) {}
         };
 
@@ -4352,29 +4461,25 @@
             }
         });
 
-        // मोबाइल का Back बटन दबाने पर पहले खुला हुआ बॉक्स/मोडल बंद हो (पूरा ऐप बंद न हो)
+        // मोबाइल Back बटन से पहले खुला बॉक्स बंद हो (ऐप पूरा क्लोज न हो)
         window.addEventListener('popstate', function() {
             const modalIds = [
-                'zoomModal', 'cropModal', 'invoiceModal', 'idCardModal', 'renewModal',
+                'customPromiseModal', 'zoomModal', 'cropModal', 'invoiceModal', 'idCardModal', 'renewModal',
                 'profileModal', 'reminderModal', 'promiseDefaulterModal', 'collectionBreakdownModal',
                 'myCollectionModal', 'vacantModal', 'birthdayModal', 'expenseModal',
                 'logoModal', 'founderModal', 'cloudModal'
             ];
-            let closedAny = false;
             for (const id of modalIds) {
                 const el = document.getElementById(id);
                 if (el && !el.classList.contains('hidden')) {
                     el.classList.add('hidden');
-                    closedAny = true;
-                    break;
+                    try { history.pushState({ appOpen: true }, ''); } catch (e) {}
+                    return;
                 }
             }
-            if (!closedAny) {
-                const formBox = document.getElementById('admissionFormBox');
-                if (formBox && !formBox.classList.contains('hidden')) {
-                    formBox.classList.add('hidden');
-                    closedAny = true;
-                }
+            const formBox = document.getElementById('admissionFormBox');
+            if (formBox && !formBox.classList.contains('hidden')) {
+                formBox.classList.add('hidden');
             }
             try { history.pushState({ appOpen: true }, ''); } catch (e) {}
         });
@@ -4388,49 +4493,139 @@
             return _origOpenMediaAdjuster(input, targetType);
         };
 
-        // HD फोटो क्वालिटी सुरक्षित रखते हुए RAM हल्की रखना
-        function zoomStudentPhotoByIdx(idx) {
+        // ================= 4. HD फोटो ज़ूम व Profile में अलग फोल्डर से आधार तुरंत लोड करना =================
+        async function zoomStudentPhotoByIdx(idx) {
             const s = students[idx];
             if (!s) return;
             const thumb = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
-            zoomHdImage(s.photoFull || thumb, `${s.fullName} (ID: ${s.uniId})`);
+            zoomHdImage(s.photoFull || (studentDocsCache[String(s.uniId)] && studentDocsCache[String(s.uniId)].photoFull) || thumb, `${s.fullName} (ID: ${s.uniId})`);
+
+            if (!s.photoFull && !(studentDocsCache[String(s.uniId)] && studentDocsCache[String(s.uniId)].photoFull)) {
+                const doc = await fetchSingleStudentDoc(s.uniId);
+                if (doc && doc.photoFull) {
+                    const img = document.getElementById('zoomModalImg');
+                    if (img && !document.getElementById('zoomModal').classList.contains('hidden')) img.src = doc.photoFull;
+                }
+            }
         }
 
+        const _origOpenProfileModal = openProfileModal;
+        openProfileModal = async function(index) {
+            const s = students[index];
+            if (s) {
+                const key = String(s.uniId);
+                const cached = studentDocsCache[key] || {};
+                if (!s.photoFull && cached.photoFull) s.photoFull = cached.photoFull;
+                if (!s.aadhaarFront && cached.aadhaarFront) s.aadhaarFront = cached.aadhaarFront;
+                if (!s.aadhaarBack && cached.aadhaarBack) s.aadhaarBack = cached.aadhaarBack;
+            }
+            _origOpenProfileModal(index);
+
+            // यदि आधार/फुल फोटो लोकल मेमोरी में न हो तो अलग फोल्डर (student_docs/ID) से लाकर तुरंत दिखाएँ
+            if (s && (!s.aadhaarFront || !s.aadhaarBack || !s.photoFull)) {
+                const doc = await fetchSingleStudentDoc(s.uniId);
+                if (doc && (doc.aadhaarFront || doc.aadhaarBack || doc.photoFull)) {
+                    if (doc.photoFull) s.photoFull = doc.photoFull;
+                    if (doc.aadhaarFront) s.aadhaarFront = doc.aadhaarFront;
+                    if (doc.aadhaarBack) s.aadhaarBack = doc.aadhaarBack;
+                    if (!document.getElementById('profileModal').classList.contains('hidden')) {
+                        _origOpenProfileModal(index);
+                    }
+                }
+            }
+        };
+
+        // ================= 5. कार्ड की सफ़ाई (OUT/Re-IN और Paid Promise Date केवल Profile में) =================
         const _origRenderListMaster = renderStudentList;
         renderStudentList = function() {
             _origRenderListMaster();
             const container = document.getElementById('studentListContainer');
             if (!container) return;
+
             container.querySelectorAll('h3[onclick^="openProfileModal("]').forEach(h3 => {
                 const m = h3.getAttribute('onclick').match(/openProfileModal\((\d+)\)/);
                 if (!m) return;
                 const idx = parseInt(m[1], 10);
+                const s = students[idx];
                 const card = h3.closest('div.bg-white');
-                const img = card ? card.querySelector('img') : null;
+                if (!card || !s) return;
+
+                // 1. फोटो क्लिक को हल्का बनाना (HD क्वालिटी बरकरार)
+                const img = card.querySelector('img');
                 if (img) {
                     img.removeAttribute('onclick');
                     img.loading = 'lazy';
                     img.decoding = 'async';
                     img.onclick = () => zoomStudentPhotoByIdx(idx);
                 }
+
+                // 2. OUT Date / Re-IN Date मुख्य कार्ड से हटाना (यह केवल Profile में दिखेगा)
+                card.querySelectorAll('div.bg-slate-100').forEach(box => {
+                    if (box.innerText.includes('OUT Date:') || box.innerText.includes('Re-IN Date:')) {
+                        box.remove();
+                    }
+                });
+
+                // 3. यदि पूरा पेमेंट हो गया है (बकाया 0), तो Promise Date वाला लाल बॉक्स कार्ड से हटाना
+                const dueAmt = parseFloat(s.remainingDue) || 0;
+                if (dueAmt <= 0) {
+                    card.querySelectorAll('div.bg-red-50').forEach(box => {
+                        if (box.innerText.includes('Promise:') || box.innerText.includes('वादा फेल')) {
+                            box.remove();
+                        }
+                    });
+                }
             });
         };
 
-        // ================= 3. Promise / Dues कार्ड पर सटीक कुल ड्यूज़ गणना =================
+        // ================= 6. Edit फॉर्म में पुरानी तारीखें और डॉक्यूमेंट्स सुरक्षित रखना =================
+        const _origEditStudentRecord = editStudentRecord;
+        editStudentRecord = async function(index) {
+            const s = students[index];
+            if (s) {
+                const doc = await fetchSingleStudentDoc(s.uniId);
+                if (doc) {
+                    if (!s.photoFull && doc.photoFull) s.photoFull = doc.photoFull;
+                    if (!s.aadhaarFront && doc.aadhaarFront) s.aadhaarFront = doc.aadhaarFront;
+                    if (!s.aadhaarBack && doc.aadhaarBack) s.aadhaarBack = doc.aadhaarBack;
+                }
+            }
+            _origEditStudentRecord(index);
+
+            // पुरानी Bill Date और Shift/Time को वैसे ही बनाए रखना (अपने आप आज की तारीख न भरे)
+            if (s) {
+                const lastPay = (s.paymentHistory && s.paymentHistory.length > 0) ? s.paymentHistory[s.paymentHistory.length - 1] : null;
+                if (lastPay && lastPay.date) {
+                    document.getElementById('manualBillDate').value = lastPay.date;
+                }
+                const shiftSel = document.getElementById('shiftPlan');
+                if (shiftSel && s.shiftPlan) {
+                    let exists = Array.from(shiftSel.options).some(o => o.value === s.shiftPlan);
+                    if (!exists) {
+                        const customOpt = document.createElement('option');
+                        customOpt.value = s.shiftPlan;
+                        customOpt.text = s.shiftPlan;
+                        customOpt.setAttribute('data-rate', '400');
+                        shiftSel.appendChild(customOpt);
+                    }
+                    shiftSel.value = s.shiftPlan;
+                }
+            }
+        };
+
+        // ================= 7. Promise / Dues कार्ड पर सटीक कुल ड्यूज़ =================
         const _origUpdateDashboardStats = updateDashboardStats;
         updateDashboardStats = function() {
             _origUpdateDashboardStats();
             const todayStr = new Date().toISOString().split('T')[0];
-            let trueTotalDues = 0;
-            let dueMembersCount = 0;
+            let trueTotalDues = 0, dueMembersCount = 0;
 
             students.forEach(s => {
                 const oldDue = parseFloat(s.remainingDue) || 0;
                 const hasPromise = s.promiseDate && s.promiseDate.trim() !== '';
                 if (oldDue > 0 || hasPromise) {
                     const expInfo = getExpiredDailyDuesInfo(s, todayStr);
-                    const studentDue = Math.max(oldDue, expInfo.totalEstimatedDue || 0);
-                    trueTotalDues += studentDue;
+                    trueTotalDues += Math.max(oldDue, expInfo.totalEstimatedDue || 0);
                     dueMembersCount++;
                 }
             });
@@ -4444,80 +4639,151 @@
             }
         };
 
-        // ================= 4. आधा-अधूरा बकाया जमा (Part Payment) + Promise Date =================
+        // ================= 8. वसूली / Promise Date के लिए साफ़ कैलेंडर पॉप-अप (Backspace की समस्या खत्म) =================
+        let _promisePopupIdx = -1;
+
+        function ensureCustomPromiseModal() {
+            if (document.getElementById('customPromiseModal')) return;
+            const div = document.createElement('div');
+            div.id = 'customPromiseModal';
+            div.className = 'fixed inset-0 bg-black bg-opacity-80 z-50 flex items-center justify-center hidden p-3 no-print';
+            div.innerHTML = `
+                <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-2xl w-full max-w-sm fade-in">
+                    <div class="flex justify-between items-center border-b pb-2 mb-3">
+                        <h3 class="text-sm sm:text-base font-extrabold theme-maroon-text">💰 बकाया वसूली / Promise Date</h3>
+                        <button type="button" onclick="document.getElementById('customPromiseModal').classList.add('hidden')" class="text-slate-500 font-bold text-lg">✖</button>
+                    </div>
+                    <div id="cpStudentInfo" class="bg-slate-50 border rounded-xl p-2.5 text-xs font-bold mb-3"></div>
+                    <div class="space-y-2.5 text-xs">
+                        <div>
+                            <label class="block font-extrabold text-emerald-800 mb-1">💵 आज जमा राशि (₹) — यदि पैसा नहीं दे रहा तो 0 रखें</label>
+                            <input type="number" id="cpPaidAmt" min="0" class="w-full border-2 border-emerald-400 p-2 rounded-lg font-extrabold text-emerald-800" placeholder="जैसे: 500, 900, 1200">
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="block font-extrabold text-purple-900 mb-1">🧾 पेमेंट तारीख</label>
+                                <input type="date" id="cpBillDate" class="w-full border p-2 rounded-lg font-bold bg-purple-50">
+                            </div>
+                            <div>
+                                <label class="block font-extrabold text-slate-700 mb-1">💳 माध्यम</label>
+                                <select id="cpPayMode" class="w-full border p-2 rounded-lg font-bold">
+                                    <option value="Cash">Cash (नकद)</option>
+                                    <option value="Online / UPI">Online / UPI</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block font-extrabold text-red-700 mb-1">📅 नई Promise Date (शेष बकाया के लिए)</label>
+                            <input type="date" id="cpNewPromiseDate" class="w-full border-2 border-red-300 p-2 rounded-lg font-bold bg-red-50">
+                        </div>
+                    </div>
+                    <div class="flex justify-end gap-2 mt-4 pt-3 border-t">
+                        <button type="button" onclick="document.getElementById('customPromiseModal').classList.add('hidden')" class="bg-slate-400 text-white px-4 py-2 rounded-xl text-xs font-bold">Cancel</button>
+                        <button type="button" onclick="submitCustomPromiseModal()" class="theme-maroon text-white px-5 py-2 rounded-xl text-xs font-extrabold shadow">✅ Save</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(div);
+        }
+
         openPromiseUpdatePrompt = function(index) {
-            let s = students[index];
+            ensureCustomPromiseModal();
+            _promisePopupIdx = index;
+            const s = students[index];
             const today = new Date().toISOString().split('T')[0];
             const expInfo = getExpiredDailyDuesInfo(s, today);
             const currentDue = Math.max(parseFloat(s.remainingDue) || 0, expInfo.totalEstimatedDue || 0);
             const fails = s.promiseHistory ? s.promiseHistory.length : 0;
 
-            const input = prompt(
-                `💰 ${s.fullName} (ID: ${s.uniId})\n` +
-                `कुल बकाया: ₹${currentDue} | पिछली प्रॉमिस: ${formatDisplayDate(s.promiseDate) || 'None'} (फेल: ${fails})\n\n` +
-                `• पैसा जमा करने के लिए आज की राशि लिखें (जैसे 900, 1000 या पूरा ${currentDue})\n` +
-                `• या नई प्रॉमिस तारीख (YYYY-MM-DD जैसे 2026-12-05) लिखें:`,
-                s.promiseDate || today
-            );
-            if (input === null) return;
-            const val = input.trim();
+            document.getElementById('cpStudentInfo').innerHTML = `
+                <div class="text-red-900 font-extrabold">ID: ${s.uniId} — ${s.fullName}</div>
+                <div class="mt-1">कुल बकाया: <span class="text-red-600 text-sm font-black">₹${currentDue}</span> | वादा फेल: <b>${fails} बार</b></div>
+            `;
+            document.getElementById('cpPaidAmt').value = '';
+            document.getElementById('cpBillDate').value = today;
+            document.getElementById('cpNewPromiseDate').value = s.promiseDate || '';
+            document.getElementById('customPromiseModal').classList.remove('hidden');
+        };
 
-            if (/^\d+(\.\d+)?$/.test(val)) {
-                let paidAmt = parseFloat(val);
-                if (paidAmt === 0) paidAmt = currentDue;
-                if (paidAmt <= 0) return;
+        function submitCustomPromiseModal() {
+            const s = students[_promisePopupIdx];
+            if (!s) return;
+            const today = new Date().toISOString().split('T')[0];
+            const expInfo = getExpiredDailyDuesInfo(s, today);
+            const currentDue = Math.max(parseFloat(s.remainingDue) || 0, expInfo.totalEstimatedDue || 0);
 
-                const billD = prompt("🧾 पेमेंट मिलने की तारीख (YYYY-MM-DD) दर्ज करें:", today) || today;
-                const mode = confirm("💳 पेमेंट माध्यम:\n• Cash (नकद) के लिए OK दबाएं\n• Online / UPI के लिए Cancel दबाएं") ? "Cash" : "Online / UPI";
+            const paidAmt = parseFloat(document.getElementById('cpPaidAmt').value) || 0;
+            const billD = document.getElementById('cpBillDate').value || today;
+            const mode = document.getElementById('cpPayMode').value;
+            const newPromiseD = document.getElementById('cpNewPromiseDate').value || '';
+
+            if (paidAmt > 0) {
                 const remAfter = Math.max(0, currentDue - paidAmt);
-
-                let nextPromise = '';
-                if (remAfter > 0) {
-                    const np = prompt(`⚠️ ₹${paidAmt} जमा करने के बाद ₹${remAfter} और बकाया रहेगा।\nबाकी ₹${remAfter} के लिए नई प्रॉमिस तारीख (YYYY-MM-DD) लिखें (खाली छोड़ सकते हैं):`, '');
-                    if (np && /^\d{4}-\d{2}-\d{2}$/.test(np.trim())) nextPromise = np.trim();
-                }
-
                 const invNo = "BL-" + Date.now().toString().slice(-6);
                 const payObj = {
                     invNo: invNo,
-                    date: /^\d{4}-\d{2}-\d{2}$/.test(billD.trim()) ? billD.trim() : today,
+                    date: billD,
                     startDate: s.cycleStartDate || s.admissionDate,
                     endDate: s.validUpto,
                     amount: paidAmt,
                     totalBill: currentDue,
-                    admissionFee: 0,
-                    lockerRent: 0,
-                    lockerSecurity: 0,
-                    dueAfter: remAfter,
-                    isGst: false,
-                    months: 0,
-                    shiftAtTime: s.shiftPlan,
-                    mode: mode,
+                    admissionFee: 0, lockerRent: 0, lockerSecurity: 0,
+                    dueAfter: remAfter, isGst: false, months: 0,
+                    shiftAtTime: s.shiftPlan, mode: mode,
                     period: `${formatDisplayDate(s.cycleStartDate || s.admissionDate)} to ${formatDisplayDate(s.validUpto)} (${remAfter > 0 ? 'Part Payment' : 'Due Cleared'})`,
                     type: remAfter > 0 ? 'Part Payment' : 'Due Cleared'
                 };
                 if (!s.paymentHistory) s.paymentHistory = [];
                 s.paymentHistory.push(payObj);
                 s.remainingDue = remAfter;
-                s.promiseDate = nextPromise;
+                s.promiseDate = remAfter > 0 ? newPromiseD : '';
                 syncStudentPaymentToPersonalIncome(s, payObj);
-                syncAndSaveData();
-                renderStudentList();
-                alert(`✅ ₹${paidAmt} जमा हो गया! शेष बकाया: ₹${remAfter}`);
-            } else if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+            } else if (newPromiseD) {
                 if (!s.promiseHistory) s.promiseHistory = [];
-                if (s.promiseDate && s.promiseDate !== val) {
-                    s.promiseHistory.push({ failedDate: s.promiseDate, newDate: val, updatedOn: today });
+                if (s.promiseDate && s.promiseDate !== newPromiseD) {
+                    s.promiseHistory.push({ failedDate: s.promiseDate, newDate: newPromiseD, updatedOn: today });
                 }
-                s.promiseDate = val;
-                syncAndSaveData();
-                renderStudentList();
-            } else {
-                alert("❌ कृपया सही राशि (जैसे 900) या सही तारीख (YYYY-MM-DD) दर्ज करें।");
+                s.promiseDate = newPromiseD;
+            }
+
+            document.getElementById('customPromiseModal').classList.add('hidden');
+            syncAndSaveData();
+            renderStudentList();
+            alert(paidAmt > 0 ? `✅ ₹${paidAmt} जमा हो गया! शेष बकाया: ₹${s.remainingDue}` : "✅ Promise Date अपडेट हो गई!");
+        }
+
+        // ================= 9. ID Card पर केवल Share और "✏️ Edit Time" बटन =================
+        let _activeIdCardStudentIdx = -1;
+        const _origOpenIdCardModal = openIdCardModal;
+        openIdCardModal = function(index) {
+            _activeIdCardStudentIdx = index;
+            _origOpenIdCardModal(index);
+            const bar = document.getElementById('idCardBtnBar');
+            if (bar && !document.getElementById('editIdCardTimeBtn')) {
+                const editTimeBtn = document.createElement('button');
+                editTimeBtn.id = 'editIdCardTimeBtn';
+                editTimeBtn.type = 'button';
+                editTimeBtn.className = 'bg-amber-400 hover:bg-amber-300 text-black px-4 py-2.5 rounded-xl text-xs font-extrabold shadow-lg flex items-center gap-1';
+                editTimeBtn.innerText = '✏️ Edit Time';
+                editTimeBtn.onclick = editIdCardCustomTiming;
+                bar.insertBefore(editTimeBtn, bar.lastElementChild);
             }
         };
 
-        // ================= 5. रिन्यूअल में 6 महीने पूरे होने पर +10 / +12 दिन बोनस ऑप्शन =================
+        function editIdCardCustomTiming() {
+            const s = students[_activeIdCardStudentIdx];
+            if (!s) return;
+            const currentTime = cleanShiftName(s.shiftPlan);
+            const newTime = prompt(`⏱️ ID: ${s.uniId} (${s.fullName}) का कस्टम टाइम लिखें:\n(उदाहरण: 10:00 AM - 03:00 PM)`, currentTime);
+            if (newTime === null || !newTime.trim()) return;
+            s.shiftPlan = newTime.trim();
+            document.getElementById('idCardShift').innerText = cleanShiftName(s.shiftPlan);
+            syncAndSaveData();
+            renderStudentList();
+            alert(`✅ इस छात्र का टाइम अपडेट हो गया: ${s.shiftPlan}`);
+        }
+
+        // ================= 10. रिन्यूअल में 6 महीने पूरे होने पर +10 / +12 दिन बोनस =================
         function ensureBonusBoxInRenewModal() {
             if (document.getElementById('renewBonusWrap')) return;
             const validInp = document.getElementById('renewNewValid');
@@ -4541,21 +4807,18 @@
 
         const _origOpenRenewModal = openRenewModal;
         openRenewModal = function(index) {
-            injectTwoMonthOption();
+            applyHeaderAndUiPolish();
             ensureBonusBoxInRenewModal();
             _origOpenRenewModal(index);
-
             const s = students[index];
             const bonusWrap = document.getElementById('renewBonusWrap');
             const bonusSel = document.getElementById('renewBonusDays');
             if (bonusSel) bonusSel.value = '0';
-
             if (s && bonusWrap) {
                 const totalMonthsPaid = (s.paymentHistory || []).reduce((sum, p) => sum + (parseInt(p.months, 10) || 1), 0);
                 const admStart = s.admissionDate ? new Date(s.admissionDate) : new Date();
                 const tenureDays = Math.floor((new Date() - admStart) / (1000 * 60 * 60 * 24));
-                const eligible = (totalMonthsPaid >= 5 || tenureDays >= 160);
-                bonusWrap.classList.toggle('hidden', !eligible);
+                bonusWrap.classList.toggle('hidden', !(totalMonthsPaid >= 5 || tenureDays >= 160));
             }
         };
 
@@ -4585,71 +4848,22 @@
             }
         };
 
-        // ================= 6. ID Card पर Direct WhatsApp (छात्र / गार्जियन) =================
-        let _activeIdCardStudentIdx = -1;
-        const _origOpenIdCardModal = openIdCardModal;
-        openIdCardModal = function(index) {
-            _activeIdCardStudentIdx = index;
-            _origOpenIdCardModal(index);
-            const bar = document.getElementById('idCardBtnBar');
-            if (bar && !document.getElementById('directWaIdBtn')) {
-                const waBtn = document.createElement('button');
-                waBtn.id = 'directWaIdBtn';
-                waBtn.type = 'button';
-                waBtn.className = 'bg-green-700 hover:bg-green-600 text-white px-4 py-2.5 rounded-xl text-xs font-extrabold shadow-lg flex items-center gap-1';
-                waBtn.innerText = '💬 Direct WhatsApp';
-                waBtn.onclick = sendIdCardDirectWhatsapp;
-                bar.insertBefore(waBtn, bar.lastElementChild);
-            }
-        };
-
-        async function sendIdCardDirectWhatsapp() {
-            const s = students[_activeIdCardStudentIdx];
-            if (!s) return;
-            let targetMob = (s.mobile || '').trim();
-            if (s.guardianMobile && s.guardianMobile.trim()) {
-                const useStudent = confirm(`📱 WhatsApp किस नंबर पर खोलना है?\n• छात्र (${s.mobile}) के लिए OK दबाएं\n• गार्जियन (${s.guardianMobile}) के लिए Cancel दबाएं`);
-                if (!useStudent) targetMob = s.guardianMobile.trim();
-            }
-            if (!targetMob) { alert("❌ इस छात्र का मोबाइल नंबर दर्ज नहीं है!"); return; }
-
-            const captureWrap = document.getElementById('idCardOuterCapture');
-            if (typeof html2canvas !== 'undefined' && captureWrap) {
-                try {
-                    const canvas = await html2canvas(captureWrap, { scale: 2.5, useCORS: true, backgroundColor: '#ffffff' });
-                    const link = document.createElement('a');
-                    link.href = canvas.toDataURL('image/png');
-                    link.download = `Buddha_Library_ID_${s.uniId}.png`;
-                    link.click();
-                } catch (e) {}
-            }
-
-            const hiName = await toHindiName(s.fullName);
-            const msg = `नमस्ते ${hiName} (ID: ${s.uniId}) 🙏\nबुद्धा लाइब्रेरी (कच्ची दरगाह, पटना) का आपका डिजिटल आईडी कार्ड तैयार है।`;
-            window.open(`https://wa.me/91${targetMob}?text=${encodeURIComponent(msg)}`, '_blank');
-        }
-
-        // ================= 7. GST बिल सुधार (हेडर से SAC हटाना, बिना कटे शेयर, Edit Bill) =================
-        let _activeInvStudentIdx = -1;
-        let _activeInvPayIdx = -1;
-
+        // ================= 11. GST बिल (हेडर से SAC हटाना, बिना कटे शेयर, Edit Bill) =================
+        let _activeInvStudentIdx = -1, _activeInvPayIdx = -1;
         const _origShowInvoiceDetails = showInvoiceDetails;
         showInvoiceDetails = function(studentIdx, payIdx) {
             _activeInvStudentIdx = studentIdx;
             _activeInvPayIdx = payIdx;
             _origShowInvoiceDetails(studentIdx, payIdx);
 
-            // 1. हेडर से "| SAC: 999299" हटाना (टेबल में वैसे ही रहेगा)
             const bodyEl = document.getElementById('invoiceBodyContent');
             if (bodyEl) {
                 bodyEl.innerHTML = bodyEl.innerHTML.replace(` | SAC: ${HSN_SAC_CODE}`, '');
-                // अंदर के बॉक्स में टेक्स्ट बाहर न निकले इसके लिए nowrap हटाना
                 bodyEl.querySelectorAll('.whitespace-nowrap').forEach(el => {
                     if (el.tagName !== 'H2') el.classList.remove('whitespace-nowrap');
                 });
             }
 
-            // 2. Edit Bill बटन जोड़ना
             const modal = document.getElementById('invoiceModal');
             const btnBar = modal ? modal.querySelector('.no-print') : null;
             if (btnBar && !document.getElementById('editInvoiceInsideBtn')) {
@@ -4665,104 +4879,66 @@
 
         shareInvoiceAsImage = async function() {
             const origBox = document.getElementById('invoiceCaptureBox');
-            if (!origBox || typeof html2canvas === 'undefined') {
-                alert("⏳ कृपया 2 सेकंड रुकें और फिर से क्लिक करें।");
-                return;
-            }
+            if (!origBox || typeof html2canvas === 'undefined') { alert("⏳ कृपया 2 सेकंड रुकें।"); return; }
             const ghostWrap = document.createElement('div');
             ghostWrap.style.cssText = 'position:fixed; left:-9999px; top:0; width:740px; background:#ffffff; padding:16px; z-index:-1;';
             const cloneBox = origBox.cloneNode(true);
-            cloneBox.style.width = '708px';
-            cloneBox.style.maxWidth = '708px';
-            cloneBox.style.margin = '0 auto';
-            cloneBox.style.boxSizing = 'border-box';
+            cloneBox.style.cssText = 'width:708px; max-width:708px; margin:0 auto; box-sizing:border-box;';
             ghostWrap.appendChild(cloneBox);
             document.body.appendChild(ghostWrap);
-
             try {
-                const canvas = await html2canvas(ghostWrap, {
-                    scale: 2.2,
-                    useCORS: true,
-                    backgroundColor: '#ffffff',
-                    width: 740,
-                    windowWidth: 780
-                });
+                const canvas = await html2canvas(ghostWrap, { scale: 2.2, useCORS: true, backgroundColor: '#ffffff', width: 740, windowWidth: 780 });
                 canvas.toBlob(async (blob) => {
                     const file = new File([blob], `Buddha_Library_Bill.png`, { type: 'image/png' });
                     if (navigator.canShare && navigator.canShare({ files: [file] })) {
                         try { await navigator.share({ files: [file] }); } catch (e) {}
                     } else {
-                        const a = document.createElement('a');
-                        a.href = URL.createObjectURL(blob);
-                        a.download = `Buddha_Library_Bill.png`;
-                        a.click();
+                        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `Buddha_Library_Bill.png`; a.click();
                     }
                 }, 'image/png', 1.0);
-            } catch (err) {
-                alert("❌ बिल की फोटो बनाने में समस्या आई।");
-            } finally {
-                document.body.removeChild(ghostWrap);
-            }
+            } finally { document.body.removeChild(ghostWrap); }
         };
 
         function editActiveInvoiceFromModal() {
             const s = students[_activeInvStudentIdx];
             if (!s || !s.paymentHistory || !s.paymentHistory[_activeInvPayIdx]) return;
             const p = s.paymentHistory[_activeInvPayIdx];
-
-            const newDate = prompt(`📅 नई बिल तारीख (YYYY-MM-DD) दर्ज करें:\n(छात्र: ${s.fullName}, ID: ${s.uniId})`, p.date || '');
-            if (newDate === null) return;
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate.trim())) {
-                alert("❌ गलत तारीख फॉर्मेट! कृपया YYYY-MM-DD (जैसे 2026-11-30) लिखें।");
-                return;
-            }
-            const newTotalStr = prompt(`💵 कुल बिल राशि (Total Bill ₹) दर्ज करें:`, p.totalBill || p.amount || 0);
-            if (newTotalStr === null) return;
-            const newTotal = parseFloat(newTotalStr);
-            if (isNaN(newTotal) || newTotal < 0) { alert("❌ सही कुल बिल राशि दर्ज करें!"); return; }
-
-            const newPaidStr = prompt(`✅ जमा राशि (Amount Paid ₹) दर्ज करें:`, p.amount || 0);
-            if (newPaidStr === null) return;
-            const newPaid = parseFloat(newPaidStr);
-            if (isNaN(newPaid) || newPaid < 0) { alert("❌ सही जमा राशि दर्ज करें!"); return; }
-
-            const isCash = confirm(`💳 पेमेंट माध्यम चुनें:\n• Cash (नकद) के लिए OK दबाएँ\n• Online / UPI के लिए Cancel दबाएँ`);
-            const newStart = prompt(`▶️ प्लान शुरू होने की तारीख (Start Date YYYY-MM-DD):`, p.startDate || s.cycleStartDate || '') || (p.startDate || s.cycleStartDate);
-            const newEnd = prompt(`⏳ प्लान खत्म होने की तारीख (Valid Upto YYYY-MM-DD):`, p.endDate || s.validUpto || '') || (p.endDate || s.validUpto);
+            const newDate = prompt(`📅 नई बिल तारीख (YYYY-MM-DD):`, p.date || '');
+            if (newDate === null || !/^\d{4}-\d{2}-\d{2}$/.test(newDate.trim())) return;
+            const newTotal = parseFloat(prompt(`💵 कुल बिल राशि (₹):`, p.totalBill || p.amount || 0));
+            if (isNaN(newTotal) || newTotal < 0) return;
+            const newPaid = parseFloat(prompt(`✅ जमा राशि (₹):`, p.amount || 0));
+            if (isNaN(newPaid) || newPaid < 0) return;
+            const isCash = confirm(`💳 Cash के लिए OK, Online/UPI के लिए Cancel दबाएँ`);
+            const newStart = prompt(`▶️ Start Date (YYYY-MM-DD):`, p.startDate || s.cycleStartDate || '') || (p.startDate || s.cycleStartDate);
+            const newEnd = prompt(`⏳ Valid Upto (YYYY-MM-DD):`, p.endDate || s.validUpto || '') || (p.endDate || s.validUpto);
 
             const newDue = Math.max(0, newTotal - newPaid);
-            p.date = newDate.trim();
-            p.totalBill = newTotal;
-            p.amount = newPaid;
-            p.dueAfter = newDue;
+            p.date = newDate.trim(); p.totalBill = newTotal; p.amount = newPaid; p.dueAfter = newDue;
             p.mode = isCash ? 'Cash' : 'Online / UPI';
             if (/^\d{4}-\d{2}-\d{2}$/.test(newStart.trim())) p.startDate = newStart.trim();
             if (/^\d{4}-\d{2}-\d{2}$/.test(newEnd.trim())) p.endDate = newEnd.trim();
             p.period = `${formatDisplayDate(p.startDate)} to ${formatDisplayDate(p.endDate)}`;
 
             if (_activeInvPayIdx === s.paymentHistory.length - 1) {
-                s.totalBill = newTotal;
-                s.paidNow = newPaid;
-                s.remainingDue = newDue;
+                s.totalBill = newTotal; s.paidNow = newPaid; s.remainingDue = newDue;
                 if (newDue === 0) s.promiseDate = '';
                 if (p.startDate) s.cycleStartDate = p.startDate;
                 if (p.endDate) s.validUpto = p.endDate;
             }
-
             syncStudentPaymentToPersonalIncome(s, p);
             syncAndSaveData();
             renderStudentList();
             showInvoiceDetails(_activeInvStudentIdx, _activeInvPayIdx);
-            alert("✅ बिल, छात्र की प्रोफ़ाइल, कलेक्शन और Personal Income सभी जगह अपडेट हो गया!");
+            alert("✅ बिल और सभी रिकॉर्ड अपडेट हो गए!");
         }
 
-        // ================= 8. Personal Income सर्च + Today/Monthly Collection फ़िल्टर =================
+        // ================= 12. Personal Income सर्च + Today/Monthly Collection फ़िल्टर =================
         const _origRenderPersonalLedger = renderPersonalIncomeLedger;
         renderPersonalIncomeLedger = function() {
             const activeEl = document.activeElement;
             const wasSearching = activeEl && activeEl.placeholder && activeEl.placeholder.includes('DD-MM-YYYY');
             const cursorPos = wasSearching ? activeEl.selectionStart : null;
-
             _origRenderPersonalLedger();
 
             const tbody = document.getElementById('personalLedgerTableBody');
@@ -4781,7 +4957,6 @@
                     if (secIncModeFilter === 'Cash' && !mTxt.includes('cash')) return false;
                     if (secIncModeFilter === 'Online' && (mTxt.includes('cash') || mTxt.includes('bank'))) return false;
                     if (secIncModeFilter === 'Bank' && !mTxt.includes('bank')) return false;
-
                     const pTxt = String(isExp ? item.title : item.source || '').toLowerCase();
                     const dTxt = String(item.desc || '').toLowerCase();
                     const dtTxt = formatDisplayDate(item.date).toLowerCase();
@@ -4789,10 +4964,9 @@
                     return pTxt.includes(q) || dTxt.includes(q) || dtTxt.includes(q) || amtTxt.includes(q) || mTxt.includes(q);
                 }).sort((a, b) => (b.item.date || '').localeCompare(a.item.date || ''));
 
-                if (filtered.length === 0) {
-                    tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-500 font-bold">📭 "${secIncSearchQuery}" के लिए कोई एंट्री नहीं मिली।</td></tr>`;
-                } else {
-                    tbody.innerHTML = filtered.map(({ item, idx }, sNo) => `
+                tbody.innerHTML = filtered.length === 0
+                    ? `<tr><td colspan="8" class="p-6 text-center text-slate-500 font-bold">📭 "${secIncSearchQuery}" के लिए कोई एंट्री नहीं मिली।</td></tr>`
+                    : filtered.map(({ item, idx }, sNo) => `
                         <tr class="border-b hover:bg-slate-50">
                             <td class="p-2 font-extrabold">${sNo + 1}</td>
                             <td class="p-2 font-bold text-purple-900 whitespace-nowrap">${formatDisplayDate(item.date)}</td>
@@ -4805,36 +4979,22 @@
                                 <button type="button" onclick="editPersonalLedgerEntry(${idx})" class="bg-amber-400 text-black px-2 py-0.5 rounded text-[10px] font-extrabold mr-1">✏️ Edit</button>
                                 <button type="button" onclick="deletePersonalLedgerEntry(${idx})" class="bg-red-100 text-red-700 px-2 py-0.5 rounded text-[10px] font-extrabold">🗑️</button>
                             </td>
-                        </tr>
-                    `).join('');
-                }
+                        </tr>`).join('');
             }
-
             if (wasSearching) {
                 const newInp = document.querySelector('#personalLedgerStatsBox input[type="text"]');
-                if (newInp) {
-                    newInp.focus();
-                    if (cursorPos !== null) newInp.setSelectionRange(cursorPos, cursorPos);
-                }
+                if (newInp) { newInp.focus(); if (cursorPos !== null) newInp.setSelectionRange(cursorPos, cursorPos); }
             }
         };
 
-        let _colModalMode = 'All';
-        let _colModalSearch = '';
-        let _colModalRows = [];
-
+        let _colModalMode = 'All', _colModalSearch = '', _colModalRows = [];
         openCollectionBreakdownModal = function(periodType) {
             lastBreakdownPeriod = periodType;
-            _colModalMode = 'All';
-            _colModalSearch = '';
-
-            const now = new Date();
-            const todayStr = now.toISOString().split('T')[0];
-            const thisMonthPrefix = todayStr.slice(0, 7);
-            const thisYearPrefix = todayStr.slice(0, 4);
+            _colModalMode = 'All'; _colModalSearch = '';
+            const now = new Date(), todayStr = now.toISOString().split('T')[0];
+            const thisMonthPrefix = todayStr.slice(0, 7), thisYearPrefix = todayStr.slice(0, 4);
             const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
             const lastMonthPrefix = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, '0')}`;
-
             const titles = {
                 today: `💵 Today's Collection (${formatDisplayDate(todayStr)})`,
                 thisMonth: `📅 Collection (${getShortMonthNameOnly(now.getMonth())} ${now.getFullYear()})`,
@@ -4842,19 +5002,15 @@
                 thisYear: `🏦 Annual Collection (${thisYearPrefix})`
             };
             document.getElementById('colBreakdownHeading').innerText = titles[periodType] || "💵 Collection List";
-
             _colModalRows = [];
             students.forEach((s, sIdx) => {
                 (s.paymentHistory || []).forEach((p, pIdx) => {
-                    const d = p.date || '';
-                    const amt = parseFloat(p.amount) || 0;
+                    const d = p.date || '', amt = parseFloat(p.amount) || 0;
                     if (amt <= 0) return;
-                    let matched = false;
-                    if (periodType === 'today' && d === todayStr) matched = true;
-                    else if (periodType === 'thisMonth' && d.startsWith(thisMonthPrefix)) matched = true;
-                    else if (periodType === 'lastMonth' && d.startsWith(lastMonthPrefix)) matched = true;
-                    else if (periodType === 'thisYear' && d.startsWith(thisYearPrefix)) matched = true;
-                    if (matched) _colModalRows.push({ s, sIdx, p, pIdx, amt });
+                    if ((periodType === 'today' && d === todayStr) || (periodType === 'thisMonth' && d.startsWith(thisMonthPrefix)) ||
+                        (periodType === 'lastMonth' && d.startsWith(lastMonthPrefix)) || (periodType === 'thisYear' && d.startsWith(thisYearPrefix))) {
+                        _colModalRows.push({ s, sIdx, p, pIdx, amt });
+                    }
                 });
             });
             _colModalRows.sort((a, b) => (b.p.date || '').localeCompare(a.p.date || ''));
@@ -4862,42 +5018,24 @@
             document.getElementById('collectionBreakdownModal').classList.remove('hidden');
         };
 
-        function setColModalMode(mode) {
-            _colModalMode = (_colModalMode === mode && mode !== 'All') ? 'All' : mode;
-            renderFilteredCollectionBreakdown();
-        }
-
+        function setColModalMode(mode) { _colModalMode = (_colModalMode === mode && mode !== 'All') ? 'All' : mode; renderFilteredCollectionBreakdown(); }
         function onColModalSearch(val) {
-            _colModalSearch = (val || '').trim();
-            renderFilteredCollectionBreakdown();
+            _colModalSearch = (val || '').trim(); renderFilteredCollectionBreakdown();
             const inp = document.getElementById('colModalSearchInp');
             if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
         }
-
         function renderFilteredCollectionBreakdown() {
             let cashSum = 0, onlineSum = 0;
-            _colModalRows.forEach(r => {
-                if (String(r.p.mode || '').toLowerCase().includes('cash')) cashSum += r.amt;
-                else onlineSum += r.amt;
-            });
-
+            _colModalRows.forEach(r => { if (String(r.p.mode || '').toLowerCase().includes('cash')) cashSum += r.amt; else onlineSum += r.amt; });
             const qLow = _colModalSearch.toLowerCase();
             const shown = _colModalRows.filter(r => {
                 const isCash = String(r.p.mode || '').toLowerCase().includes('cash');
                 if (_colModalMode === 'Cash' && !isCash) return false;
                 if (_colModalMode === 'Online' && isCash) return false;
-                if (qLow) {
-                    const idM = String(r.s.uniId) === qLow;
-                    const nameM = (r.s.fullName || '').toLowerCase().includes(qLow);
-                    const mobM = (r.s.mobile || '').includes(qLow);
-                    const amtM = String(r.amt).includes(qLow);
-                    const dtM = formatDisplayDate(r.p.date).includes(qLow);
-                    return idM || nameM || mobM || amtM || dtM;
-                }
+                if (qLow) return String(r.s.uniId) === qLow || (r.s.fullName || '').toLowerCase().includes(qLow) || (r.s.mobile || '').includes(qLow) || String(r.amt).includes(qLow) || formatDisplayDate(r.p.date).includes(qLow);
                 return true;
             });
             const shownTotal = shown.reduce((sum, r) => sum + r.amt, 0);
-
             const sumBox = document.getElementById('colBreakdownSummary');
             if (sumBox) {
                 sumBox.className = "space-y-2 mb-3 text-xs font-extrabold";
@@ -4908,16 +5046,13 @@
                         <button type="button" onclick="setColModalMode('Online')" class="${_colModalMode==='Online'?'bg-indigo-700 text-white ring-2 ring-amber-400':'bg-indigo-50 text-indigo-800 border border-indigo-200'} p-2.5 rounded-xl text-left cursor-pointer">📱 Online (क्लिक करें)<br><span class="text-sm">₹${onlineSum}</span></button>
                         <div class="bg-emerald-50 p-2.5 rounded-xl border border-emerald-200 text-emerald-800 text-left">🏦 Shown (${shown.length})<br><span class="text-sm">₹${shownTotal}</span></div>
                     </div>
-                    <input type="text" id="colModalSearchInp" value="${_colModalSearch.replace(/"/g, '&quot;')}" oninput="onColModalSearch(this.value)" placeholder="🔍 इस कलेक्शन में ID, नाम, मोबाइल, राशि या तारीख से खोजें..." class="w-full border border-slate-300 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-50">
-                `;
+                    <input type="text" id="colModalSearchInp" value="${_colModalSearch.replace(/"/g, '&quot;')}" oninput="onColModalSearch(this.value)" placeholder="🔍 इस कलेक्शन में ID, नाम, मोबाइल, राशि या तारीख से खोजें..." class="w-full border border-slate-300 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-50">`;
             }
-
             const tbody = document.getElementById('colBreakdownTableBody');
             if (!tbody) return;
-            if (shown.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-slate-500 font-bold">📭 इस फ़िल्टर में कोई पेमेंट नहीं मिला।</td></tr>`;
-            } else {
-                tbody.innerHTML = shown.map((r, i) => `
+            tbody.innerHTML = shown.length === 0
+                ? `<tr><td colspan="9" class="p-6 text-center text-slate-500 font-bold">📭 इस फ़िल्टर में कोई पेमेंट नहीं मिला।</td></tr>`
+                : shown.map((r, i) => `
                     <tr class="border-b hover:bg-slate-50">
                         <td class="p-2.5 font-bold">${i + 1}</td>
                         <td class="p-2.5 font-extrabold text-red-900">ID: ${r.s.uniId}</td>
@@ -4931,9 +5066,7 @@
                             <button onclick="showInvoiceDetails(${r.sIdx}, ${r.pIdx})" class="bg-teal-700 text-white px-2 py-1 rounded text-[10px] font-extrabold">🧾 Bill</button>
                             <button onclick="editCollectionPaymentRecord(${r.sIdx}, ${r.pIdx})" class="bg-amber-400 hover:bg-amber-300 text-black px-2 py-1 rounded text-[10px] font-extrabold ml-1">✏️ Edit</button>
                         </td>
-                    </tr>
-                `).join('');
-            }
+                    </tr>`).join('');
         }
     </script>
 </body>
