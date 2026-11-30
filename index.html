@@ -4232,10 +4232,10 @@
             a.click();
         }
     </script>
- <!-- Ultimate Ready-Made Patch: Separate ID-Wise Docs Folder, Edit Time, Calendar Popup, Clean Cards & Auto Sync -->
+<!-- ================= SINGLE UNIFIED MASTER ENGINE (BUDDHA LIBRARY) ================= -->
     <script>
-        // ================= 1. अलग ID-Wise डॉक्यूमेंट फोल्डर (आधार व फुल HD फोटो के लिए) =================
-        let studentDocsCache = {}; // Key = String(uniId) -> { photoFull, aadhaarFront, aadhaarBack }
+        // 1. अलग ID-Wise डॉक्यूमेंट फोल्डर (आधार व फुल HD फोटो के लिए - स्क्रॉल फोटो मुख्य लिस्ट में रहेगी)
+        let studentDocsCache = {};
 
         function loadDocsCacheFromIDB() {
             openBuddhaBigDB().then(db => {
@@ -4253,20 +4253,6 @@
             openBuddhaBigDB().then(db => {
                 const tx = db.transaction('store', 'readwrite');
                 tx.objectStore('store').put(studentDocsCache, 'student_docs_map');
-            }).catch(() => {});
-        }
-
-        function saveSingleStudentDocToCloud(uniId, docObj) {
-            const key = String(uniId);
-            if (!key || !docObj) return;
-            studentDocsCache[key] = { ...(studentDocsCache[key] || {}), ...docObj };
-            saveDocsCacheToIDB();
-            if (!firebaseDbUrl) return;
-            const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
-            fetch(`${base}student_docs/${key}.json`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(studentDocsCache[key])
             }).catch(() => {});
         }
 
@@ -4288,7 +4274,7 @@
             return cached || {};
         }
 
-        // ================= 2. लाइव ऑटो-सिंक स्टेटस व सुरक्षित हल्का सिंक =================
+        // 2. लाइव ऑटो-सिंक + ZERO-DATA PROTECTION (0 बच्चे होने पर कभी Firebase ओवरराइट नहीं होगा)
         function showSyncBadge(text, bgClass, clickableRetry) {
             let badge = document.getElementById('autoSyncStatusPill');
             if (!badge) {
@@ -4311,20 +4297,25 @@
         }
 
         saveStudentsToBigDB = function(dataArray) {
+            if (!Array.isArray(dataArray) || dataArray.length === 0) return; // Zero-Data Guard
             openBuddhaBigDB().then(db => {
                 const tx = db.transaction('store', 'readwrite');
                 tx.objectStore('store').put(dataArray, 'students_list');
             }).catch(() => {});
-            if (Array.isArray(dataArray) && dataArray.length <= 10) {
+            if (dataArray.length <= 10) {
                 try { localStorage.setItem('buddha_library_students', JSON.stringify(dataArray)); } catch (err) {}
             }
         };
 
         syncAndSaveData = function() {
-            const docsPatch = {};
-            let hasNewDocsToMove = false;
+            // सुरक्षा लॉक: यदि किसी कारण से students खाली (0) हो, तो कभी भी Cloud डेटा न मिटाए
+            if (!Array.isArray(students) || students.length === 0) {
+                showSyncBadge('🛡️ Zero-Data Protected', 'bg-amber-600', false);
+                return;
+            }
 
-            // हर बच्चे के भारी डॉक्यूमेंट (आधार + फुल HD फोटो) को उसकी ID के फोल्डर में सुरक्षित निकालना
+            const docsPatch = {};
+            let hasNewDocs = false;
             const lightStudents = students.map(s => {
                 const key = String(s.uniId);
                 const hasHeavy = (s.photoFull && s.photoFull.length > 30) || (s.aadhaarFront && s.aadhaarFront.length > 30) || (s.aadhaarBack && s.aadhaarBack.length > 30);
@@ -4337,14 +4328,13 @@
                     };
                     studentDocsCache[key] = docPack;
                     docsPatch[key] = docPack;
-                    hasNewDocsToMove = true;
+                    hasNewDocs = true;
                 }
-                // मुख्य लिस्ट में छोटी फोटो (s.photo) हमेशा रहेगी ताकि स्क्रॉल में फोटो लगातार दिखे
                 const { photoFull, aadhaarFront, aadhaarBack, ...lightCopy } = s;
                 return lightCopy;
             });
 
-            if (hasNewDocsToMove) saveDocsCacheToIDB();
+            if (hasNewDocs) saveDocsCacheToIDB();
             saveStudentsToBigDB(lightStudents);
             updateDashboardStats();
 
@@ -4352,27 +4342,17 @@
             showSyncBadge('☁️ Saving...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
 
-            const uploadDocsPromise = hasNewDocsToMove
-                ? fetch(base + 'student_docs.json', {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(docsPatch)
-                })
+            const uploadDocsPromise = hasNewDocs
+                ? fetch(base + 'student_docs.json', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(docsPatch) })
                 : Promise.resolve({ ok: true });
 
             uploadDocsPromise.then(docRes => {
                 if (!docRes.ok) throw new Error('Docs sync failed');
-                return fetch(base + 'library_data.json', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(lightStudents)
-                });
+                return fetch(base + 'library_data.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lightStudents) });
             }).then(res => {
                 if (res.ok) showSyncBadge('✅ Cloud Saved', 'bg-emerald-700', false);
                 else showSyncBadge('⚠️ Retry Sync', 'bg-red-600', true);
-            }).catch(() => {
-                showSyncBadge('⚠️ Offline - Retry', 'bg-red-600', true);
-            });
+            }).catch(() => showSyncBadge('⚠️ Offline - Retry', 'bg-red-600', true));
         };
 
         syncPersonalLedgerToFirebase = function() {
@@ -4386,12 +4366,191 @@
               .catch(() => showSyncBadge('⚠️ Retry Sync', 'bg-red-600', true));
         };
 
-        // ================= 3. हेडर सुधार, Director फोटो क्लिक बंद, 3-डॉट ऑटो-क्लोज़ व बैक बटन गार्ड =================
+        // 3. सटीक उम्र गणना (साल, महीने, दिन) — DOB डालते ही और Profile में तुरंत दिखेगी
+        function calculateExactAgeYMD(dobStr) {
+            if (!dobStr) return '';
+            const parts = String(dobStr).split('-');
+            if (parts.length !== 3) return '';
+            const birth = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+            const today = new Date();
+            if (isNaN(birth.getTime()) || birth > today) return 'अमान्य जन्मतिथि';
+
+            let years = today.getFullYear() - birth.getFullYear();
+            let months = today.getMonth() - birth.getMonth();
+            let days = today.getDate() - birth.getDate();
+
+            if (days < 0) {
+                months--;
+                const prevMonthDays = new Date(today.getFullYear(), today.getMonth(), 0).getDate();
+                days += prevMonthDays;
+            }
+            if (months < 0) {
+                years--;
+                months += 12;
+            }
+            return `${years} साल, ${months} महीने, ${days} दिन`;
+        }
+
+        function updateDobAgeDisplay() {
+            const dobInp = document.getElementById('dob');
+            if (!dobInp) return;
+            let badge = document.getElementById('dobLiveAgeBadge');
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.id = 'dobLiveAgeBadge';
+                badge.className = 'mt-1 text-[11px] font-extrabold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded-lg hidden';
+                dobInp.parentElement.appendChild(badge);
+            }
+            if (dobInp.value) {
+                badge.innerText = `🎂 वर्तमान उम्र: ${calculateExactAgeYMD(dobInp.value)}`;
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+        }
+
+        // 4. डुप्लीकेट सीट (S-), कुर्सी (C-) और लॉकर (L-) वॉर्निंग अलर्ट
+        const _origSaveStudentRecord = saveStudentRecord;
+        saveStudentRecord = function(e) {
+            e.preventDefault();
+            const editIdx = document.getElementById('editIndex').value;
+            const seatNo = cleanResNum(document.getElementById('seatNo').value);
+            const chairNo = cleanResNum(document.getElementById('chairNo').value);
+            const lockerNo = cleanResNum(document.getElementById('lockerNo').value);
+
+            let warnings = [];
+            students.forEach((st, idx) => {
+                if (editIdx !== "" && parseInt(editIdx, 10) === idx) return;
+                if (st.isOut) return;
+                if (seatNo && cleanResNum(st.seatNo) === seatNo) warnings.push(`• सीट S-${seatNo} पहले से ID: ${st.uniId} (${st.fullName}) के पास है`);
+                if (chairNo && cleanResNum(st.chairNo) === chairNo) warnings.push(`• कुर्सी C-${chairNo} पहले से ID: ${st.uniId} (${st.fullName}) के पास है`);
+                if (lockerNo && cleanResNum(st.lockerNo) === lockerNo) warnings.push(`• लॉकर L-${lockerNo} पहले से ID: ${st.uniId} (${st.fullName}) के पास है`);
+            });
+
+            if (warnings.length > 0) {
+                const proceed = confirm(`⚠️ डुप्लीकेट संसाधन चेतावनी!\n\n${warnings.join('\n')}\n\nक्या आप फिर भी सेव करना चाहते हैं?`);
+                if (!proceed) return;
+            }
+            return _origSaveStudentRecord(e);
+        };
+
+        // 5. 15-दिन का ऑटो बैकअप रिमाइंडर
+        function check15DayBackupReminder() {
+            const lastBackup = parseInt(localStorage.getItem('buddha_last_backup_ts') || '0', 10);
+            const now = Date.now();
+            const fifteenDaysMs = 15 * 24 * 60 * 60 * 1000;
+            if (students.length > 0 && (now - lastBackup) > fifteenDaysMs && !document.getElementById('backupReminderBanner')) {
+                const mainApp = document.getElementById('mainApp');
+                if (!mainApp) return;
+                const bar = document.createElement('div');
+                bar.id = 'backupReminderBanner';
+                bar.className = 'bg-amber-100 border-2 border-amber-500 text-amber-950 px-3 py-2 rounded-xl mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold shadow-sm';
+                bar.innerHTML = `
+                    <span>💾 सुरक्षा सूचना: 15 दिन हो चुके हैं! कृपया अपने ${students.length} बच्चों का JSON बैकअप डाउनलोड करके सुरक्षित रख लें।</span>
+                    <div class="flex gap-1.5">
+                        <button type="button" onclick="exportDriveBackup(); localStorage.setItem('buddha_last_backup_ts', String(Date.now())); document.getElementById('backupReminderBanner').remove();" class="bg-emerald-700 text-white px-3 py-1 rounded-lg">⬇️ अभी बैकअप लें</button>
+                        <button type="button" onclick="localStorage.setItem('buddha_last_backup_ts', String(Date.now())); document.getElementById('backupReminderBanner').remove();" class="bg-slate-300 text-slate-800 px-2.5 py-1 rounded-lg">बाद में</button>
+                    </div>
+                `;
+                const searchBar = mainApp.querySelector('.sticky');
+                if (searchBar) mainApp.insertBefore(bar, searchBar);
+            }
+        }
+
+        const _origExportDriveBackup = exportDriveBackup;
+        exportDriveBackup = function() {
+            localStorage.setItem('buddha_last_backup_ts', String(Date.now()));
+            const b = document.getElementById('backupReminderBanner');
+            if (b) b.remove();
+            _origExportDriveBackup();
+        };
+
+        // 6. क्विक स्क्रॉल जंप बटन (ऊपर ⬆️ और बीच में ↕️ जाने के लिए) + स्क्रॉल पर Options ऑटो-क्लोज़
+        function setupScrollJumpAndAutoCloseOptions() {
+            if (!document.getElementById('quickScrollJumpBox')) {
+                const box = document.createElement('div');
+                box.id = 'quickScrollJumpBox';
+                box.className = 'fixed right-2.5 bottom-12 z-40 hidden flex-col gap-1.5 no-print';
+                box.innerHTML = `
+                    <button type="button" onclick="window.scrollTo({top:0, behavior:'smooth'})" title="सबसे ऊपर जाएँ" class="bg-red-900/90 hover:bg-red-800 text-white w-9 h-9 rounded-full shadow-lg font-extrabold text-sm flex items-center justify-center border border-yellow-300">⬆️</button>
+                    <button type="button" onclick="window.scrollTo({top: Math.round(document.body.scrollHeight / 2), behavior:'smooth'})" title="लिस्ट के बीच में जाएँ" class="bg-slate-800/90 hover:bg-slate-700 text-white w-9 h-9 rounded-full shadow-lg font-extrabold text-xs flex items-center justify-center border border-slate-400">↕️</button>
+                `;
+                document.body.appendChild(box);
+            }
+
+            let lastScrollY = window.scrollY;
+            window.addEventListener('scroll', () => {
+                const jumpBox = document.getElementById('quickScrollJumpBox');
+                if (jumpBox) {
+                    if (window.scrollY > 350) { jumpBox.classList.remove('hidden'); jumpBox.classList.add('flex'); }
+                    else { jumpBox.classList.add('hidden'); jumpBox.classList.remove('flex'); }
+                }
+                // स्क्रॉल करने पर खुला हुआ Options मेनू अपने आप बंद हो जाए
+                if (Math.abs(window.scrollY - lastScrollY) > 45) {
+                    document.querySelectorAll('[id^="cardMenu-"]:not(.hidden)').forEach(el => el.classList.add('hidden'));
+                    lastScrollY = window.scrollY;
+                }
+            }, { passive: true });
+        }
+
+        // एक बार में केवल 1 कार्ड का Options खुले
+        toggleCardMenu = function(idx) {
+            const target = document.getElementById(`cardMenu-${idx}`);
+            if (!target) return;
+            const willOpen = target.classList.contains('hidden');
+            document.querySelectorAll('[id^="cardMenu-"]:not(.hidden)').forEach(el => el.classList.add('hidden'));
+            if (willOpen) target.classList.remove('hidden');
+        };
+
+        // 7. UI पॉलिश: OUT Members कार्ड, Shift Filter, हेडर सेटिंग, Director फोटो क्लिक बंद, 3-डॉट ऑटो-क्लोज़
+        let selectedShiftFilter = 'All';
         displayLimit = 20;
         let _buddhaFastInitDone = false;
 
-        function applyHeaderAndUiPolish() {
-            // 1. Director के फोटो से सीधे क्लिक हटाना (अब केवल 3-डॉट मेनू से ही बदलेगा)
+        function injectOutCardAndUiPolish() {
+            // A. Row 1 में 6 बराबर कार्ड + "🚪 OUT Members" कार्ड
+            const promiseCard = document.getElementById('cardTab-promise');
+            if (promiseCard && !document.getElementById('cardTab-out_members')) {
+                const row1Grid = promiseCard.parentElement;
+                if (row1Grid) row1Grid.className = 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 mb-2.5';
+                promiseCard.classList.remove('col-span-2', 'sm:col-span-1');
+                const outCard = document.createElement('div');
+                outCard.id = 'cardTab-out_members';
+                outCard.onclick = () => setTab('out_members', true);
+                outCard.className = 'bg-slate-100 p-3 rounded-xl shadow-sm border-l-4 border-slate-800 cursor-pointer hover:shadow-md transition';
+                outCard.innerHTML = `
+                    <p class="text-[11px] text-slate-800 font-extrabold flex items-center justify-between">
+                        <span>🚪 OUT Members</span>
+                        <span class="text-[9px] text-slate-600 font-extrabold">View ➔</span>
+                    </p>
+                    <h3 id="statOutMembers" class="text-xl font-extrabold text-slate-900 mt-0.5">0</h3>
+                `;
+                row1Grid.appendChild(outCard);
+            }
+
+            // B. शिफ्ट-वाइज़ फ़िल्टर ड्रॉपडाउन जोड़ना
+            const anchor = document.getElementById('listSectionAnchor');
+            if (anchor && !document.getElementById('shiftWiseFilterSel')) {
+                const sortWrap = anchor.lastElementChild;
+                if (sortWrap) {
+                    const sel = document.createElement('select');
+                    sel.id = 'shiftWiseFilterSel';
+                    sel.className = 'border border-slate-300 bg-indigo-50 text-indigo-900 px-2 py-1 rounded-lg text-[11px] font-extrabold outline-none';
+                    sel.innerHTML = `
+                        <option value="All">⏱️ All Shifts</option>
+                        <option value="morning">Morning (6-10 AM)</option>
+                        <option value="afternoon 1">Afternoon 1 (10-2 PM)</option>
+                        <option value="afternoon 2">Afternoon 2 (2-6 PM)</option>
+                        <option value="night">Night Shift</option>
+                        <option value="full day">Full Day (12 Hrs)</option>
+                        <option value="24 hour">24 Hours Plan</option>
+                    `;
+                    sel.onchange = () => { selectedShiftFilter = sel.value; displayLimit = 20; renderStudentList(); };
+                    sortWrap.insertBefore(sel, sortWrap.firstChild);
+                }
+            }
+
+            // C. Director फोटो पर क्लिक बंद (केवल 3-डॉट मेनू से बदलेगा)
             const fImg = document.getElementById('headerFounderImg');
             if (fImg && fImg.parentElement) {
                 fImg.parentElement.removeAttribute('onclick');
@@ -4399,19 +4558,17 @@
                 fImg.parentElement.classList.remove('cursor-pointer');
             }
 
-            // 2. हेडर टेक्स्ट (BUDDHA LIBRARY, Flair Foundation, Address, Mobile) को सुंदर व पास-पास सेट करना
+            // D. हेडर टेक्स्ट सुंदर व पास-पास सेट करना
             const h1 = document.querySelector('header h1');
             if (h1 && h1.parentElement) {
-                const centerBox = h1.parentElement;
-                centerBox.classList.add('space-y-0.5');
-                centerBox.querySelectorAll('p').forEach(p => {
+                h1.parentElement.querySelectorAll('p').forEach(p => {
                     p.classList.remove('mt-1', 'mt-0.5');
                     p.style.marginTop = '2px';
                     p.style.lineHeight = '1.15';
                 });
             }
 
-            // 3. 2 Months (56 Days) विकल्प जोड़ना
+            // E. 2 Months (56 Days) विकल्प जोड़ना
             ['durationMonths', 'renewMonths'].forEach(selId => {
                 const sel = document.getElementById(selId);
                 if (sel && !sel.querySelector('option[value="2"]')) {
@@ -4422,9 +4579,21 @@
                     else sel.appendChild(opt2);
                 }
             });
+
+            // F. DOB इनपुट पर लाइव उम्र जोड़ना
+            const dobInp = document.getElementById('dob');
+            if (dobInp && !dobInp.dataset.ageHooked) {
+                dobInp.dataset.ageHooked = '1';
+                dobInp.addEventListener('change', updateDobAgeDisplay);
+                dobInp.addEventListener('input', updateDobAgeDisplay);
+            }
+
+            // G. सर्च बार प्लेसहोल्डर में Receipt No जोड़ना
+            const sInp = document.getElementById('searchInput');
+            if (sInp) sInp.placeholder = 'Search ID, Mobile, Name या Receipt No (BL-...)';
         }
 
-        // बाहर कहीं भी क्लिक करने पर 3-डॉट मेनू अपने आप बंद हो जाए
+        // बाहर क्लिक करने पर 3-डॉट मेनू अपने आप बंद हो जाए
         document.addEventListener('click', function(e) {
             const drop = document.getElementById('headerDropdown');
             if (!drop || drop.classList.contains('hidden')) return;
@@ -4439,8 +4608,10 @@
             if (_buddhaFastInitDone) return;
             _buddhaFastInitDone = true;
             loadDocsCacheFromIDB();
-            applyHeaderAndUiPolish();
+            injectOutCardAndUiPolish();
+            setupScrollJumpAndAutoCloseOptions();
             _origInitSystem();
+            setTimeout(check15DayBackupReminder, 1500);
             try { history.pushState({ appOpen: true }, ''); } catch (e) {}
         };
 
@@ -4461,7 +4632,7 @@
             }
         });
 
-        // मोबाइल Back बटन से पहले खुला बॉक्स बंद हो (ऐप पूरा क्लोज न हो)
+        // मोबाइल Back बटन से पहले खुला बॉक्स बंद हो (पूरा ऐप बंद न हो)
         window.addEventListener('popstate', function() {
             const modalIds = [
                 'customPromiseModal', 'zoomModal', 'cropModal', 'invoiceModal', 'idCardModal', 'renewModal',
@@ -4478,13 +4649,10 @@
                 }
             }
             const formBox = document.getElementById('admissionFormBox');
-            if (formBox && !formBox.classList.contains('hidden')) {
-                formBox.classList.add('hidden');
-            }
+            if (formBox && !formBox.classList.contains('hidden')) formBox.classList.add('hidden');
             try { history.pushState({ appOpen: true }, ''); } catch (e) {}
         });
 
-        // PDF.js worker सेटअप
         const _origOpenMediaAdjuster = openMediaAdjuster;
         openMediaAdjuster = async function(input, targetType) {
             if (window.pdfjsLib && !window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -4493,7 +4661,7 @@
             return _origOpenMediaAdjuster(input, targetType);
         };
 
-        // ================= 4. HD फोटो ज़ूम व Profile में अलग फोल्डर से आधार तुरंत लोड करना =================
+        // 8. HD फोटो ज़ूम व Profile में आधार + सटीक उम्र दिखाना
         async function zoomStudentPhotoByIdx(idx) {
             const s = students[idx];
             if (!s) return;
@@ -4513,15 +4681,25 @@
         openProfileModal = async function(index) {
             const s = students[index];
             if (s) {
-                const key = String(s.uniId);
-                const cached = studentDocsCache[key] || {};
+                const cached = studentDocsCache[String(s.uniId)] || {};
                 if (!s.photoFull && cached.photoFull) s.photoFull = cached.photoFull;
                 if (!s.aadhaarFront && cached.aadhaarFront) s.aadhaarFront = cached.aadhaarFront;
                 if (!s.aadhaarBack && cached.aadhaarBack) s.aadhaarBack = cached.aadhaarBack;
             }
             _origOpenProfileModal(index);
 
-            // यदि आधार/फुल फोटो लोकल मेमोरी में न हो तो अलग फोल्डर (student_docs/ID) से लाकर तुरंत दिखाएँ
+            // Profile में DOB के बगल में सटीक उम्र दिखाना
+            if (s && s.dob) {
+                const body = document.getElementById('profileModalBody');
+                const ageTxt = calculateExactAgeYMD(s.dob);
+                if (body && ageTxt && !body.innerHTML.includes(ageTxt)) {
+                    body.innerHTML = body.innerHTML.replace(
+                        `🎂 DOB: <b>${formatDisplayDate(s.dob)}</b>`,
+                        `🎂 DOB: <b>${formatDisplayDate(s.dob)}</b> <span class="bg-indigo-100 text-indigo-900 px-1.5 py-0.5 rounded font-extrabold">(${ageTxt})</span>`
+                    );
+                }
+            }
+
             if (s && (!s.aadhaarFront || !s.aadhaarBack || !s.photoFull)) {
                 const doc = await fetchSingleStudentDoc(s.uniId);
                 if (doc && (doc.aadhaarFront || doc.aadhaarBack || doc.photoFull)) {
@@ -4535,13 +4713,34 @@
             }
         };
 
-        // ================= 5. कार्ड की सफ़ाई (OUT/Re-IN और Paid Promise Date केवल Profile में) =================
+        // 9. लिस्ट रेंडरिंग: Receipt No सर्च, Shift फ़िल्टर, OUT बटन केवल Expired में, OUT/Paid Promise कार्ड से हटाना
         const _origRenderListMaster = renderStudentList;
         renderStudentList = function() {
-            _origRenderListMaster();
+            injectOutCardAndUiPolish();
+            const rawQuery = (document.getElementById('searchInput').value || '').trim();
+
+            // यदि रसीद नंबर (BL-...) से खोजा गया है
+            if (/^bl-/i.test(rawQuery)) {
+                const container = document.getElementById('studentListContainer');
+                const matchedIdx = students.findIndex(st => (st.paymentHistory || []).some(p => (p.invNo || '').toLowerCase() === rawQuery.toLowerCase()));
+                if (matchedIdx !== -1) {
+                    const origVal = document.getElementById('searchInput').value;
+                    document.getElementById('searchInput').value = String(students[matchedIdx].uniId);
+                    _origRenderListMaster();
+                    document.getElementById('searchInput').value = origVal;
+                    const lbl = document.getElementById('activeFilterLabel');
+                    if (lbl) lbl.innerText = `🧾 Receipt "${rawQuery.toUpperCase()}" Found (ID: ${students[matchedIdx].uniId})`;
+                } else {
+                    _origRenderListMaster();
+                }
+            } else {
+                _origRenderListMaster();
+            }
+
             const container = document.getElementById('studentListContainer');
             if (!container) return;
 
+            let visibleAfterShift = 0;
             container.querySelectorAll('h3[onclick^="openProfileModal("]').forEach(h3 => {
                 const m = h3.getAttribute('onclick').match(/openProfileModal\((\d+)\)/);
                 if (!m) return;
@@ -4550,7 +4749,17 @@
                 const card = h3.closest('div.bg-white');
                 if (!card || !s) return;
 
-                // 1. फोटो क्लिक को हल्का बनाना (HD क्वालिटी बरकरार)
+                // Shift फ़िल्टर लागू करना
+                if (!rawQuery && selectedShiftFilter !== 'All') {
+                    const sh = (s.shiftPlan || '').toLowerCase();
+                    if (!sh.includes(selectedShiftFilter)) {
+                        card.remove();
+                        return;
+                    }
+                }
+                visibleAfterShift++;
+
+                // फोटो क्लिक को हल्का बनाना
                 const img = card.querySelector('img');
                 if (img) {
                     img.removeAttribute('onclick');
@@ -4559,26 +4768,32 @@
                     img.onclick = () => zoomStudentPhotoByIdx(idx);
                 }
 
-                // 2. OUT Date / Re-IN Date मुख्य कार्ड से हटाना (यह केवल Profile में दिखेगा)
+                // OUT बटन केवल Expired Members टैब में दिखेगा (Total Members / All में नहीं)
+                if (currentTab !== 'expired' && !s.isOut) {
+                    const outBtn = card.querySelector('button[onclick^="toggleStudentOutStatus("]');
+                    if (outBtn) outBtn.remove();
+                }
+
+                // OUT Date / Re-IN Date मुख्य कार्ड से हटाना (केवल Profile में दिखेगा)
                 card.querySelectorAll('div.bg-slate-100').forEach(box => {
-                    if (box.innerText.includes('OUT Date:') || box.innerText.includes('Re-IN Date:')) {
-                        box.remove();
-                    }
+                    if (box.innerText.includes('OUT Date:') || box.innerText.includes('Re-IN Date:')) box.remove();
                 });
 
-                // 3. यदि पूरा पेमेंट हो गया है (बकाया 0), तो Promise Date वाला लाल बॉक्स कार्ड से हटाना
+                // यदि पूरा पेमेंट हो गया है (बकाया 0), तो Promise Date वाला लाल बॉक्स कार्ड से हटाना
                 const dueAmt = parseFloat(s.remainingDue) || 0;
                 if (dueAmt <= 0) {
                     card.querySelectorAll('div.bg-red-50').forEach(box => {
-                        if (box.innerText.includes('Promise:') || box.innerText.includes('वादा फेल')) {
-                            box.remove();
-                        }
+                        if (box.innerText.includes('Promise:') || box.innerText.includes('वादा फेल')) box.remove();
                     });
                 }
             });
+
+            if (!rawQuery && selectedShiftFilter !== 'All' && visibleAfterShift === 0) {
+                container.innerHTML = `<div class="bg-white p-8 rounded-2xl text-center text-slate-500 font-bold shadow-sm">📭 इस शिफ्ट में कोई छात्र रिकॉर्ड नहीं मिला।</div>`;
+            }
         };
 
-        // ================= 6. Edit फॉर्म में पुरानी तारीखें और डॉक्यूमेंट्स सुरक्षित रखना =================
+        // 10. Edit फॉर्म में पुरानी तारीखें, डॉक्यूमेंट्स और लाइव उम्र दिखाना
         const _origEditStudentRecord = editStudentRecord;
         editStudentRecord = async function(index) {
             const s = students[index];
@@ -4591,21 +4806,16 @@
                 }
             }
             _origEditStudentRecord(index);
+            updateDobAgeDisplay();
 
-            // पुरानी Bill Date और Shift/Time को वैसे ही बनाए रखना (अपने आप आज की तारीख न भरे)
             if (s) {
                 const lastPay = (s.paymentHistory && s.paymentHistory.length > 0) ? s.paymentHistory[s.paymentHistory.length - 1] : null;
-                if (lastPay && lastPay.date) {
-                    document.getElementById('manualBillDate').value = lastPay.date;
-                }
+                if (lastPay && lastPay.date) document.getElementById('manualBillDate').value = lastPay.date;
                 const shiftSel = document.getElementById('shiftPlan');
                 if (shiftSel && s.shiftPlan) {
-                    let exists = Array.from(shiftSel.options).some(o => o.value === s.shiftPlan);
-                    if (!exists) {
+                    if (!Array.from(shiftSel.options).some(o => o.value === s.shiftPlan)) {
                         const customOpt = document.createElement('option');
-                        customOpt.value = s.shiftPlan;
-                        customOpt.text = s.shiftPlan;
-                        customOpt.setAttribute('data-rate', '400');
+                        customOpt.value = s.shiftPlan; customOpt.text = s.shiftPlan; customOpt.setAttribute('data-rate', '400');
                         shiftSel.appendChild(customOpt);
                     }
                     shiftSel.value = s.shiftPlan;
@@ -4613,14 +4823,16 @@
             }
         };
 
-        // ================= 7. Promise / Dues कार्ड पर सटीक कुल ड्यूज़ =================
+        // 11. डैशबोर्ड पर सटीक Promise/Dues और OUT Members गिनती
         const _origUpdateDashboardStats = updateDashboardStats;
         updateDashboardStats = function() {
+            injectOutCardAndUiPolish();
             _origUpdateDashboardStats();
             const todayStr = new Date().toISOString().split('T')[0];
-            let trueTotalDues = 0, dueMembersCount = 0;
+            let trueTotalDues = 0, dueMembersCount = 0, outCount = 0;
 
             students.forEach(s => {
+                if (s.isOut) outCount++;
                 const oldDue = parseFloat(s.remainingDue) || 0;
                 const hasPromise = s.promiseDate && s.promiseDate.trim() !== '';
                 if (oldDue > 0 || hasPromise) {
@@ -4633,15 +4845,26 @@
             const dueEl = document.getElementById('colTotalDues');
             if (dueEl) dueEl.innerText = `₹${trueTotalDues}`;
             const pBadge = document.getElementById('promiseCountBadge');
-            if (pBadge) {
-                pBadge.innerText = dueMembersCount;
-                pBadge.classList.toggle('hidden', dueMembersCount === 0);
-            }
+            if (pBadge) { pBadge.innerText = dueMembersCount; pBadge.classList.toggle('hidden', dueMembersCount === 0); }
+            const outEl = document.getElementById('statOutMembers');
+            if (outEl) outEl.innerText = outCount;
         };
 
-        // ================= 8. वसूली / Promise Date के लिए साफ़ कैलेंडर पॉप-अप (Backspace की समस्या खत्म) =================
-        let _promisePopupIdx = -1;
+        const _origSetTab = setTab;
+        setTab = function(tab, shouldScroll) {
+            injectOutCardAndUiPolish();
+            selectedShiftFilter = 'All';
+            const shSel = document.getElementById('shiftWiseFilterSel');
+            if (shSel) shSel.value = 'All';
+            _origSetTab(tab, shouldScroll);
+            const outCard = document.getElementById('cardTab-out_members');
+            const expCard = document.getElementById('cardTab-expired');
+            if (outCard) outCard.classList.toggle('active-filter-ring', tab === 'out_members');
+            if (expCard && tab === 'out_members') expCard.classList.remove('active-filter-ring');
+        };
 
+        // 12. वसूली / Promise Date कैलेंडर पॉप-अप (Backspace की समस्या खत्म + Part Payment)
+        let _promisePopupIdx = -1;
         function ensureCustomPromiseModal() {
             if (document.getElementById('customPromiseModal')) return;
             const div = document.createElement('div');
@@ -4656,7 +4879,7 @@
                     <div id="cpStudentInfo" class="bg-slate-50 border rounded-xl p-2.5 text-xs font-bold mb-3"></div>
                     <div class="space-y-2.5 text-xs">
                         <div>
-                            <label class="block font-extrabold text-emerald-800 mb-1">💵 आज जमा राशि (₹) — यदि पैसा नहीं दे रहा तो 0 रखें</label>
+                            <label class="block font-extrabold text-emerald-800 mb-1">💵 आज जमा राशि (₹) — पैसा न दे रहा हो तो खाली छोड़ें</label>
                             <input type="number" id="cpPaidAmt" min="0" class="w-full border-2 border-emerald-400 p-2 rounded-lg font-extrabold text-emerald-800" placeholder="जैसे: 500, 900, 1200">
                         </div>
                         <div class="grid grid-cols-2 gap-2">
@@ -4681,8 +4904,7 @@
                         <button type="button" onclick="document.getElementById('customPromiseModal').classList.add('hidden')" class="bg-slate-400 text-white px-4 py-2 rounded-xl text-xs font-bold">Cancel</button>
                         <button type="button" onclick="submitCustomPromiseModal()" class="theme-maroon text-white px-5 py-2 rounded-xl text-xs font-extrabold shadow">✅ Save</button>
                     </div>
-                </div>
-            `;
+                </div>`;
             document.body.appendChild(div);
         }
 
@@ -4694,11 +4916,7 @@
             const expInfo = getExpiredDailyDuesInfo(s, today);
             const currentDue = Math.max(parseFloat(s.remainingDue) || 0, expInfo.totalEstimatedDue || 0);
             const fails = s.promiseHistory ? s.promiseHistory.length : 0;
-
-            document.getElementById('cpStudentInfo').innerHTML = `
-                <div class="text-red-900 font-extrabold">ID: ${s.uniId} — ${s.fullName}</div>
-                <div class="mt-1">कुल बकाया: <span class="text-red-600 text-sm font-black">₹${currentDue}</span> | वादा फेल: <b>${fails} बार</b></div>
-            `;
+            document.getElementById('cpStudentInfo').innerHTML = `<div class="text-red-900 font-extrabold">ID: ${s.uniId} — ${s.fullName}</div><div class="mt-1">कुल बकाया: <span class="text-red-600 text-sm font-black">₹${currentDue}</span> | वादा फेल: <b>${fails} बार</b></div>`;
             document.getElementById('cpPaidAmt').value = '';
             document.getElementById('cpBillDate').value = today;
             document.getElementById('cpNewPromiseDate').value = s.promiseDate || '';
@@ -4711,7 +4929,6 @@
             const today = new Date().toISOString().split('T')[0];
             const expInfo = getExpiredDailyDuesInfo(s, today);
             const currentDue = Math.max(parseFloat(s.remainingDue) || 0, expInfo.totalEstimatedDue || 0);
-
             const paidAmt = parseFloat(document.getElementById('cpPaidAmt').value) || 0;
             const billD = document.getElementById('cpBillDate').value || today;
             const mode = document.getElementById('cpPayMode').value;
@@ -4721,15 +4938,9 @@
                 const remAfter = Math.max(0, currentDue - paidAmt);
                 const invNo = "BL-" + Date.now().toString().slice(-6);
                 const payObj = {
-                    invNo: invNo,
-                    date: billD,
-                    startDate: s.cycleStartDate || s.admissionDate,
-                    endDate: s.validUpto,
-                    amount: paidAmt,
-                    totalBill: currentDue,
-                    admissionFee: 0, lockerRent: 0, lockerSecurity: 0,
-                    dueAfter: remAfter, isGst: false, months: 0,
-                    shiftAtTime: s.shiftPlan, mode: mode,
+                    invNo, date: billD, startDate: s.cycleStartDate || s.admissionDate, endDate: s.validUpto,
+                    amount: paidAmt, totalBill: currentDue, admissionFee: 0, lockerRent: 0, lockerSecurity: 0,
+                    dueAfter: remAfter, isGst: false, months: 0, shiftAtTime: s.shiftPlan, mode,
                     period: `${formatDisplayDate(s.cycleStartDate || s.admissionDate)} to ${formatDisplayDate(s.validUpto)} (${remAfter > 0 ? 'Part Payment' : 'Due Cleared'})`,
                     type: remAfter > 0 ? 'Part Payment' : 'Due Cleared'
                 };
@@ -4740,19 +4951,16 @@
                 syncStudentPaymentToPersonalIncome(s, payObj);
             } else if (newPromiseD) {
                 if (!s.promiseHistory) s.promiseHistory = [];
-                if (s.promiseDate && s.promiseDate !== newPromiseD) {
-                    s.promiseHistory.push({ failedDate: s.promiseDate, newDate: newPromiseD, updatedOn: today });
-                }
+                if (s.promiseDate && s.promiseDate !== newPromiseD) s.promiseHistory.push({ failedDate: s.promiseDate, newDate: newPromiseD, updatedOn: today });
                 s.promiseDate = newPromiseD;
             }
-
             document.getElementById('customPromiseModal').classList.add('hidden');
             syncAndSaveData();
             renderStudentList();
             alert(paidAmt > 0 ? `✅ ₹${paidAmt} जमा हो गया! शेष बकाया: ₹${s.remainingDue}` : "✅ Promise Date अपडेट हो गई!");
         }
 
-        // ================= 9. ID Card पर केवल Share और "✏️ Edit Time" बटन =================
+        // 13. ID Card पर Share + "✏️ Edit Time" बटन
         let _activeIdCardStudentIdx = -1;
         const _origOpenIdCardModal = openIdCardModal;
         openIdCardModal = function(index) {
@@ -4773,41 +4981,31 @@
         function editIdCardCustomTiming() {
             const s = students[_activeIdCardStudentIdx];
             if (!s) return;
-            const currentTime = cleanShiftName(s.shiftPlan);
-            const newTime = prompt(`⏱️ ID: ${s.uniId} (${s.fullName}) का कस्टम टाइम लिखें:\n(उदाहरण: 10:00 AM - 03:00 PM)`, currentTime);
+            const newTime = prompt(`⏱️ ID: ${s.uniId} (${s.fullName}) का कस्टम टाइम लिखें:\n(उदाहरण: 10:00 AM - 03:00 PM)`, cleanShiftName(s.shiftPlan));
             if (newTime === null || !newTime.trim()) return;
             s.shiftPlan = newTime.trim();
             document.getElementById('idCardShift').innerText = cleanShiftName(s.shiftPlan);
             syncAndSaveData();
             renderStudentList();
-            alert(`✅ इस छात्र का टाइम अपडेट हो गया: ${s.shiftPlan}`);
+            alert(`✅ टाइम अपडेट हो गया: ${s.shiftPlan}`);
         }
 
-        // ================= 10. रिन्यूअल में 6 महीने पूरे होने पर +10 / +12 दिन बोनस =================
+        // 14. रिन्यूअल में 6+ महीने पर +10 / +12 दिन बोनस
         function ensureBonusBoxInRenewModal() {
             if (document.getElementById('renewBonusWrap')) return;
             const validInp = document.getElementById('renewNewValid');
-            if (!validInp) return;
-            const gridRow = validInp.closest('.grid');
+            const gridRow = validInp ? validInp.closest('.grid') : null;
             if (!gridRow) return;
-
             const wrap = document.createElement('div');
             wrap.id = 'renewBonusWrap';
             wrap.className = 'hidden bg-emerald-50 border border-emerald-300 p-2 rounded-xl flex items-center justify-between gap-2 text-xs';
-            wrap.innerHTML = `
-                <span class="font-extrabold text-emerald-900">🎁 6+ महीने पूरे! बोनस दिन जोड़ें:</span>
-                <select id="renewBonusDays" onchange="recalcRenewalDates()" class="border border-emerald-400 bg-white rounded-lg px-2 py-1 font-extrabold text-emerald-900">
-                    <option value="0">No Bonus (0 दिन)</option>
-                    <option value="10">+10 दिन बोनस</option>
-                    <option value="12">+12 दिन बोनस</option>
-                </select>
-            `;
+            wrap.innerHTML = `<span class="font-extrabold text-emerald-900">🎁 6+ महीने पूरे! बोनस दिन जोड़ें:</span><select id="renewBonusDays" onchange="recalcRenewalDates()" class="border border-emerald-400 bg-white rounded-lg px-2 py-1 font-extrabold text-emerald-900"><option value="0">No Bonus (0 दिन)</option><option value="10">+10 दिन बोनस</option><option value="12">+12 दिन बोनस</option></select>`;
             gridRow.parentNode.insertBefore(wrap, gridRow.nextSibling);
         }
 
         const _origOpenRenewModal = openRenewModal;
         openRenewModal = function(index) {
-            applyHeaderAndUiPolish();
+            injectOutCardAndUiPolish();
             ensureBonusBoxInRenewModal();
             _origOpenRenewModal(index);
             const s = students[index];
@@ -4825,8 +5023,7 @@
         const _origRecalcRenewalDates = recalcRenewalDates;
         recalcRenewalDates = function() {
             _origRecalcRenewalDates();
-            const bonusSel = document.getElementById('renewBonusDays');
-            const bonusDays = bonusSel ? (parseInt(bonusSel.value, 10) || 0) : 0;
+            const bonusDays = parseInt((document.getElementById('renewBonusDays') || {}).value, 10) || 0;
             const validEl = document.getElementById('renewNewValid');
             if (bonusDays > 0 && validEl && validEl.value) {
                 const parts = validEl.value.split('-');
@@ -4848,7 +5045,7 @@
             }
         };
 
-        // ================= 11. GST बिल (हेडर से SAC हटाना, बिना कटे शेयर, Edit Bill) =================
+        // 15. GST बिल: WhatsApp के लिए सुंदर PORTRAIT (440px) फोटो + Print के लिए पूरा A4 + हेडर से SAC हटाना + Edit Bill
         let _activeInvStudentIdx = -1, _activeInvPayIdx = -1;
         const _origShowInvoiceDetails = showInvoiceDetails;
         showInvoiceDetails = function(studentIdx, payIdx) {
@@ -4877,26 +5074,40 @@
             }
         };
 
+        // पोर्ट्रेट मोड (440px चौड़ाई) में सुंदर WhatsApp बिल फोटो
         shareInvoiceAsImage = async function() {
             const origBox = document.getElementById('invoiceCaptureBox');
             if (!origBox || typeof html2canvas === 'undefined') { alert("⏳ कृपया 2 सेकंड रुकें।"); return; }
+
             const ghostWrap = document.createElement('div');
-            ghostWrap.style.cssText = 'position:fixed; left:-9999px; top:0; width:740px; background:#ffffff; padding:16px; z-index:-1;';
+            ghostWrap.style.cssText = 'position:fixed; left:-9999px; top:0; width:460px; background:#ffffff; padding:14px; z-index:-1;';
             const cloneBox = origBox.cloneNode(true);
-            cloneBox.style.cssText = 'width:708px; max-width:708px; margin:0 auto; box-sizing:border-box;';
+            cloneBox.style.cssText = 'width:432px; max-width:432px; margin:0 auto; box-sizing:border-box; padding:14px;';
             ghostWrap.appendChild(cloneBox);
             document.body.appendChild(ghostWrap);
+
             try {
-                const canvas = await html2canvas(ghostWrap, { scale: 2.2, useCORS: true, backgroundColor: '#ffffff', width: 740, windowWidth: 780 });
+                const canvas = await html2canvas(ghostWrap, {
+                    scale: 2.5,
+                    useCORS: true,
+                    backgroundColor: '#ffffff',
+                    width: 460,
+                    windowWidth: 480
+                });
                 canvas.toBlob(async (blob) => {
-                    const file = new File([blob], `Buddha_Library_Bill.png`, { type: 'image/png' });
+                    const file = new File([blob], `Buddha_Library_Bill_Portrait.png`, { type: 'image/png' });
                     if (navigator.canShare && navigator.canShare({ files: [file] })) {
                         try { await navigator.share({ files: [file] }); } catch (e) {}
                     } else {
-                        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `Buddha_Library_Bill.png`; a.click();
+                        const a = document.createElement('a');
+                        a.href = URL.createObjectURL(blob);
+                        a.download = `Buddha_Library_Bill_Portrait.png`;
+                        a.click();
                     }
                 }, 'image/png', 1.0);
-            } finally { document.body.removeChild(ghostWrap); }
+            } finally {
+                document.body.removeChild(ghostWrap);
+            }
         };
 
         function editActiveInvoiceFromModal() {
@@ -4933,7 +5144,7 @@
             alert("✅ बिल और सभी रिकॉर्ड अपडेट हो गए!");
         }
 
-        // ================= 12. Personal Income सर्च + Today/Monthly Collection फ़िल्टर =================
+        // 16. Personal Income सर्च + Today/Monthly Collection फ़िल्टर
         const _origRenderPersonalLedger = renderPersonalIncomeLedger;
         renderPersonalIncomeLedger = function() {
             const activeEl = document.activeElement;
