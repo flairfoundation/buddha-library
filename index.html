@@ -4362,7 +4362,6 @@
 
         syncPersonalLedgerToFirebase = function() {
             if (!firebaseDbUrl) return;
-            // Zero-Data Protection: खाली लेजर कभी भी Firebase पर पुराने डेटा को न मिटाए
             if ((!Array.isArray(personalIncomes) || personalIncomes.length === 0) && (!Array.isArray(expenses) || expenses.length === 0)) {
                 return;
             }
@@ -4411,25 +4410,74 @@
             } else badge.classList.add('hidden');
         }
 
-        // 4. डुप्लीकेट सीट (S-), कुर्सी (C-) और लॉकर (L-) वॉर्निंग अलर्ट
+        // 4. डुप्लीकेट सीट/कुर्सी/लॉकर अलर्ट + Edit से Collection (Online/Offline), Personal Ledger व Promise Date ऑटो-अपडेट
         const _origSaveStudentRecord = saveStudentRecord;
         saveStudentRecord = function(e) {
             e.preventDefault();
-            const editIdx = document.getElementById('editIndex').value;
+            const editIdxStr = document.getElementById('editIndex').value;
             const seatNo = cleanResNum(document.getElementById('seatNo').value);
             const chairNo = cleanResNum(document.getElementById('chairNo').value);
             const lockerNo = cleanResNum(document.getElementById('lockerNo').value);
+            const billDateVal = document.getElementById('manualBillDate').value;
+            const payModeVal = document.getElementById('paymentMode').value;
+            const paidNowVal = parseFloat(document.getElementById('paidNow').value) || 0;
+            const totalBillVal = parseFloat(document.getElementById('totalBill').value) || 0;
 
             let warnings = [];
             students.forEach((st, idx) => {
-                if (editIdx !== "" && parseInt(editIdx, 10) === idx) return;
+                if (editIdxStr !== "" && parseInt(editIdxStr, 10) === idx) return;
                 if (st.isOut) return;
                 if (seatNo && cleanResNum(st.seatNo) === seatNo) warnings.push(`• सीट S-${seatNo} पहले से ID: ${st.uniId} (${st.fullName}) के पास है`);
                 if (chairNo && cleanResNum(st.chairNo) === chairNo) warnings.push(`• कुर्सी C-${chairNo} पहले से ID: ${st.uniId} (${st.fullName}) के पास है`);
                 if (lockerNo && cleanResNum(st.lockerNo) === lockerNo) warnings.push(`• लॉकर L-${lockerNo} पहले से ID: ${st.uniId} (${st.fullName}) के पास है`);
             });
             if (warnings.length > 0 && !confirm(`⚠️ डुप्लीकेट संसाधन चेतावनी!\n\n${warnings.join('\n')}\n\nक्या आप फिर भी सेव करना चाहते हैं?`)) return;
-            return _origSaveStudentRecord(e);
+
+            _origSaveStudentRecord(e);
+
+            // यदि Edit सेव सफल हुआ है (फॉर्म बंद हो गया है), तो Collection, Personal Ledger और Promise Date अपडेट करें
+            const formBox = document.getElementById('admissionFormBox');
+            if (editIdxStr !== "" && formBox && formBox.classList.contains('hidden')) {
+                const idx = parseInt(editIdxStr, 10);
+                const st = students[idx];
+                if (st) {
+                    if ((parseFloat(st.remainingDue) || 0) <= 0) {
+                        st.promiseDate = '';
+                    }
+                    if (!st.paymentHistory) st.paymentHistory = [];
+                    let lastPay = st.paymentHistory.length > 0 ? st.paymentHistory[st.paymentHistory.length - 1] : null;
+                    if (lastPay) {
+                        lastPay.date = billDateVal || lastPay.date;
+                        lastPay.amount = paidNowVal;
+                        lastPay.totalBill = totalBillVal;
+                        lastPay.dueAfter = st.remainingDue;
+                        lastPay.mode = payModeVal || lastPay.mode || 'Cash';
+                        lastPay.startDate = st.cycleStartDate || lastPay.startDate;
+                        lastPay.endDate = st.validUpto || lastPay.endDate;
+                        syncStudentPaymentToPersonalIncome(st, lastPay);
+                    } else if (paidNowVal > 0) {
+                        const newPay = {
+                            invNo: "BL-" + Date.now().toString().slice(-6),
+                            date: billDateVal || new Date().toISOString().split('T')[0],
+                            startDate: st.cycleStartDate || st.admissionDate,
+                            endDate: st.validUpto,
+                            amount: paidNowVal,
+                            totalBill: totalBillVal,
+                            admissionFee: 0, lockerRent: 0, lockerSecurity: 0,
+                            dueAfter: st.remainingDue,
+                            isGst: false, months: 1,
+                            shiftAtTime: st.shiftPlan,
+                            mode: payModeVal || 'Cash',
+                            period: `${formatDisplayDate(st.cycleStartDate || st.admissionDate)} to ${formatDisplayDate(st.validUpto)}`,
+                            type: 'Updated Entry'
+                        };
+                        st.paymentHistory.push(newPay);
+                        syncStudentPaymentToPersonalIncome(st, newPay);
+                    }
+                    syncAndSaveData();
+                    renderStudentList();
+                }
+            }
         };
 
         // 5. 15-दिन का ऑटो बैकअप रिमाइंडर
@@ -4460,8 +4508,9 @@
             _origExportDriveBackup();
         };
 
-        // 6. क्विक स्क्रॉल जंप (⬆️ Top / ↕️ Middle) + स्क्रॉल पर Options ऑटो-क्लोज़
+        // 6. क्विक स्क्रॉल जंप (⬆️ Top / ↕️ Middle) + सबसे नीचे वाले कार्ड का Options आराम से खुलना
         function setupScrollJumpAndAutoCloseOptions() {
+            document.body.style.paddingBottom = '130px';
             if (!document.getElementById('quickScrollJumpBox')) {
                 const box = document.createElement('div');
                 box.id = 'quickScrollJumpBox';
@@ -4478,7 +4527,7 @@
                     if (window.scrollY > 350) { jumpBox.classList.remove('hidden'); jumpBox.classList.add('flex'); }
                     else { jumpBox.classList.add('hidden'); jumpBox.classList.remove('flex'); }
                 }
-                if (Math.abs(window.scrollY - lastScrollY) > 45) {
+                if (Math.abs(window.scrollY - lastScrollY) > 250) {
                     document.querySelectorAll('[id^="cardMenu-"]:not(.hidden)').forEach(el => el.classList.add('hidden'));
                     lastScrollY = window.scrollY;
                 }
@@ -4490,7 +4539,10 @@
             if (!target) return;
             const willOpen = target.classList.contains('hidden');
             document.querySelectorAll('[id^="cardMenu-"]:not(.hidden)').forEach(el => el.classList.add('hidden'));
-            if (willOpen) target.classList.remove('hidden');
+            if (willOpen) {
+                target.classList.remove('hidden');
+                setTimeout(() => target.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
+            }
         };
 
         // 7. UI पॉलिश: 5-कार्ड Row 1 (Promise/Dues सेंटर), Shift Filter, हेडर सेटिंग, 3-डॉट ऑटो-क्लोज़
@@ -4792,7 +4844,7 @@
             }
         };
 
-        // 10. Edit फॉर्म में पुरानी तारीखें, डॉक्यूमेंट्स और लाइव उम्र दिखाना
+        // 10. Edit फॉर्म में पुरानी तारीखें, Cash/Online माध्यम, डॉक्यूमेंट्स और लाइव उम्र दिखाना
         const _origEditStudentRecord = editStudentRecord;
         editStudentRecord = async function(index) {
             const s = students[index];
@@ -4810,6 +4862,9 @@
             if (s) {
                 const lastPay = (s.paymentHistory && s.paymentHistory.length > 0) ? s.paymentHistory[s.paymentHistory.length - 1] : null;
                 if (lastPay && lastPay.date) document.getElementById('manualBillDate').value = lastPay.date;
+                const modeEl = document.getElementById('paymentMode');
+                if (modeEl && lastPay && lastPay.mode) modeEl.value = lastPay.mode;
+
                 const shiftSel = document.getElementById('shiftPlan');
                 if (shiftSel && s.shiftPlan) {
                     if (!Array.from(shiftSel.options).some(o => o.value === s.shiftPlan)) {
@@ -5217,7 +5272,6 @@
             const scopedExpenseTotal = expenses.filter(ex => matchesFyAndMonth(ex.date)).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
             const netBalance = scopedIncomeTotal - scopedExpenseTotal;
 
-            // पूरे Financial Year (सभी 12 महीनों) का कुल हिसाब
             const fyFullIncome = personalIncomes.filter(inc => inc.date && getFinancialYearLabel(inc.date) === activeFyForMonths).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
             const fyFullExpense = expenses.filter(ex => ex.date && getFinancialYearLabel(ex.date) === activeFyForMonths).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
             const fyFullNet = fyFullIncome - fyFullExpense;
