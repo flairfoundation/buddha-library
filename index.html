@@ -4281,7 +4281,7 @@
             return `${getShortMonthNameOnly(mIdx)} ${parts[0]}`;
         }
 
-        // 2. लाइव ऑटो-सिंक + ZERO-DATA PROTECTION (0 बच्चे होने पर कभी Firebase ओवरराइट नहीं होगा)
+        // 2. लाइव ऑटो-सिंक + ZERO-DATA PROTECTION (स्टूडेंट्स और पर्सनल लेजर दोनों के लिए)
         function showSyncBadge(text, bgClass, clickableRetry) {
             let badge = document.getElementById('autoSyncStatusPill');
             if (!badge) {
@@ -4362,12 +4362,20 @@
 
         syncPersonalLedgerToFirebase = function() {
             if (!firebaseDbUrl) return;
+            // Zero-Data Protection: खाली लेजर कभी भी Firebase पर पुराने डेटा को न मिटाए
+            if ((!Array.isArray(personalIncomes) || personalIncomes.length === 0) && (!Array.isArray(expenses) || expenses.length === 0)) {
+                return;
+            }
             showSyncBadge('☁️ Saving Ledger...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
-            Promise.all([
-                fetch(base + 'personal_incomes.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(personalIncomes) }),
-                fetch(base + 'expenses.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(expenses) })
-            ]).then(() => showSyncBadge('✅ Ledger Saved', 'bg-emerald-700', false))
+            const reqs = [];
+            if (Array.isArray(personalIncomes) && personalIncomes.length > 0) {
+                reqs.push(fetch(base + 'personal_incomes.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(personalIncomes) }));
+            }
+            if (Array.isArray(expenses) && expenses.length > 0) {
+                reqs.push(fetch(base + 'expenses.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(expenses) }));
+            }
+            Promise.all(reqs).then(() => showSyncBadge('✅ Ledger Saved', 'bg-emerald-700', false))
               .catch(() => showSyncBadge('⚠️ Retry Sync', 'bg-red-600', true));
         };
 
@@ -4620,7 +4628,7 @@
             return _origOpenMediaAdjuster(input, targetType);
         };
 
-        // 8. HD फोटो ज़ूम व Profile में आधार + उम्र + पूरी Bill History (हर महीने का अलग बिल)
+        // 8. HD फोटो ज़ूम व Profile में आधार + उम्र + पूरी Bill History
         async function zoomStudentPhotoByIdx(idx) {
             const s = students[idx];
             if (!s) return;
@@ -4642,7 +4650,6 @@
             const body = document.getElementById('profileModalBody');
             if (!body) return;
 
-            // 1. DOB के बगल में उम्र
             if (s.dob) {
                 const ageTxt = calculateExactAgeYMD(s.dob);
                 if (ageTxt && !body.innerHTML.includes(ageTxt)) {
@@ -4653,7 +4660,6 @@
                 }
             }
 
-            // 2. Complete Bill History टेबल को महीने-वार व बिल नंबर के साथ स्पष्ट दिखाना
             const tbl = body.querySelector('table');
             if (tbl && s.paymentHistory) {
                 const hist = s.paymentHistory;
@@ -4717,7 +4723,7 @@
             }
         };
 
-        // 9. लिस्ट रेंडरिंग: Receipt No सर्च, Shift फ़िल्टर, OUT बटन केवल Expired में, OUT/Paid Promise कार्ड से हटाना
+        // 9. लिस्ट रेंडरिंग: Receipt No सर्च, Shift फ़िल्टर, OUT बटन केवल Expired में, डबल बॉर्डर हटाना
         const _origRenderListMaster = renderStudentList;
         renderStudentList = function() {
             applyUiPolish();
@@ -4734,6 +4740,11 @@
                     if (lbl) lbl.innerText = `🧾 Receipt "${rawQuery.toUpperCase()}" Found (ID: ${students[matchedIdx].uniId})`;
                 } else _origRenderListMaster();
             } else _origRenderListMaster();
+
+            const expBar = document.getElementById('autoExpiredCornerBar');
+            if (expBar) {
+                expBar.querySelectorAll('button').forEach(btn => btn.classList.remove('ring-2', 'ring-amber-400'));
+            }
 
             const container = document.getElementById('studentListContainer');
             if (!container) return;
@@ -4844,7 +4855,7 @@
             _origSetTab(tab, shouldScroll);
         };
 
-        // 12. वसूली / Promise Date कैलेंडर पॉप-अप (Backspace की समस्या खत्म + Part Payment)
+        // 12. वसूली / Promise Date कैलेंडर पॉप-अप (Part Payment)
         let _promisePopupIdx = -1;
         function ensureCustomPromiseModal() {
             if (document.getElementById('customPromiseModal')) return;
@@ -5111,19 +5122,17 @@
             alert("✅ बिल और सभी रिकॉर्ड अपडेट हो गए!");
         }
 
-     // 16. Personal Income & Expense Ledger: चालू महीना डिफ़ॉल्ट, हाइड/शो ड्रॉपडाउन (5 FY + 12 महीने) और पिछले महीने में 3-स्टेप अनुमति
+        // 16. Personal Income & Expense Ledger: ऊपर पूरा Financial Year टोटल + नीचे चालू महीना + 3-स्टेप सुरक्षा
         let secIncMonthFilter = 'All';
         let showLedgerFilterBox = false;
 
         function getFiveFinancialYearsList() {
-            const curFy = getCurrentFinancialYearLabel(); // जैसे FY 2026-27
+            const curFy = getCurrentFinancialYearLabel();
             const m = curFy.match(/FY (\d{4})-/);
             const baseYr = m ? parseInt(m[1], 10) : new Date().getFullYear();
             const list = [];
-            for (let y = baseYr + 2; y >= baseYr - 2; y--) {
-                list.push(`FY ${y}-${String(y + 1).slice(-2)}`);
-            }
-            return list; // कुल 5 Financial Years (2 पिछले + 1 चालू + 2 आने वाले)
+            for (let y = baseYr + 2; y >= baseYr - 2; y--) list.push(`FY ${y}-${String(y + 1).slice(-2)}`);
+            return list;
         }
 
         function get12MonthsForFy(fyLabel) {
@@ -5132,10 +5141,9 @@
             const months = [];
             for (let mo = 4; mo <= 12; mo++) months.push(`${startYr}-${String(mo).padStart(2, '0')}`);
             for (let mo = 1; mo <= 3; mo++) months.push(`${startYr + 1}-${String(mo).padStart(2, '0')}`);
-            return months; // अप्रैल से मार्च तक पूरे 12 महीने
+            return months;
         }
 
-        // पिछले महीने या पिछले FY में एंट्री करने पर 3-स्टेप सुरक्षा अनुमति
         const _origSavePersonalLedgerEntry = savePersonalLedgerEntry;
         savePersonalLedgerEntry = function(e) {
             e.preventDefault();
@@ -5148,12 +5156,8 @@
                 const entryFyLbl = getFinancialYearLabel(dateVal);
                 const isOldFy = (entryFyLbl !== curFy);
 
-                const p1 = confirm(`⚠️ चेतावनी (अनुमति 1/3):\nआप पिछले महीने (${entryMonthLbl}${isOldFy ? ' - ' + entryFyLbl : ''}) में एंट्री करने जा रहे हैं!\n\nक्या आप सच में पिछली तारीख़ (${formatDisplayDate(dateVal)}) में एंट्री करना चाहते हैं?`);
-                if (!p1) return;
-
-                const p2 = confirm(`🛑 दोबारा जाँच लें (अनुमति 2/3):\nपिछले महीने (${entryMonthLbl}) में एंट्री करने से उस महीने का पुराना हिसाब और Net Balance बदल जाएगा।\n\nक्या यह एंट्री 100% सही है?`);
-                if (!p2) return;
-
+                if (!confirm(`⚠️ चेतावनी (अनुमति 1/3):\nआप पिछले महीने (${entryMonthLbl}${isOldFy ? ' - ' + entryFyLbl : ''}) में एंट्री करने जा रहे हैं!\n\nक्या आप सच में पिछली तारीख़ (${formatDisplayDate(dateVal)}) में एंट्री करना चाहते हैं?`)) return;
+                if (!confirm(`🛑 दोबारा जाँच लें (अनुमति 2/3):\nपिछले महीने (${entryMonthLbl}) में एंट्री करने से पुराना हिसाब और Net Balance बदल जाएगा।\n\nक्या यह एंट्री 100% सही है?`)) return;
                 const p3 = prompt(`🔐 अंतिम पुष्टि (अनुमति 3/3):\nपिछले महीने (${entryMonthLbl}) में एंट्री सेव करने के लिए नीचे "YES" लिखें:`);
                 if (!p3 || p3.trim().toUpperCase() !== 'YES') {
                     alert("❌ एंट्री रद्द कर दी गई! आपका पिछला रिकॉर्ड सुरक्षित है।");
@@ -5212,9 +5216,11 @@
             const scopedIncomeTotal = personalIncomes.filter(inc => matchesFyAndMonth(inc.date)).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
             const scopedExpenseTotal = expenses.filter(ex => matchesFyAndMonth(ex.date)).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
             const netBalance = scopedIncomeTotal - scopedExpenseTotal;
+
+            // पूरे Financial Year (सभी 12 महीनों) का कुल हिसाब
             const fyFullIncome = personalIncomes.filter(inc => inc.date && getFinancialYearLabel(inc.date) === activeFyForMonths).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
-         const fyFullExpense = expenses.filter(ex => ex.date && getFinancialYearLabel(ex.date) === activeFyForMonths).reduce((a, b) => a + (parseFloat(ex.amount) || 0), 0);
-         const fyFullNet = fyFullIncome - fyFullExpense;
+            const fyFullExpense = expenses.filter(ex => ex.date && getFinancialYearLabel(ex.date) === activeFyForMonths).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
+            const fyFullNet = fyFullIncome - fyFullExpense;
 
             const activeArr = isExp ? expenses : personalIncomes;
             const scopedEntries = activeArr.map((item, idx) => ({ item, idx })).filter(o => matchesFyAndMonth(o.item.date));
@@ -5277,6 +5283,7 @@
                             </select>
                         </div>
                     </div>` : ''}
+
                     <div class="bg-slate-800 text-white px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-sm border border-amber-400/50">
                         <span class="text-yellow-300">📆 ${activeFyForMonths} (पूरा साल):</span>
                         <div class="flex flex-wrap items-center gap-3">
@@ -5316,7 +5323,7 @@
                 </div>`;
 
             tbody.innerHTML = finalRows.length === 0
-                ? `<tr><td colspan="8" class="p-6 text-center text-slate-500 font-bold">📭 इस महीने या फ़िल्टर में कोई एंट्री दर्ज नहीं है।</td></tr>`
+                ? `<tr><td colspan="8" class="p-6 text-center text-slate-600 font-bold">📭 ${scopeTitle} में अभी कोई एंट्री नहीं है। पिछले महीनों (जैसे Nov 2026) का डेटा देखने के लिए ऊपर <b>"🔽 महीना / FY बदलें"</b> पर क्लिक करें।</td></tr>`
                 : finalRows.map(({ item, idx }, sNo) => `
                     <tr class="border-b hover:bg-slate-50">
                         <td class="p-2 font-extrabold">${sNo + 1}</td>
@@ -5483,18 +5490,6 @@
                         </td>
                     </tr>`).join('');
         }
-
-        // 18. Expired Members बटन से डबल बॉर्डर (ring-2) हटाना
-        const _origRenderForBorder = renderStudentList;
-        renderStudentList = function() {
-            _origRenderForBorder();
-            const expBar = document.getElementById('autoExpiredCornerBar');
-            if (expBar) {
-                expBar.querySelectorAll('button').forEach(btn => {
-                    btn.classList.remove('ring-2', 'ring-amber-400');
-                });
-            }
-        };
     </script>
 </body>
 </html>
