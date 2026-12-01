@@ -5111,12 +5111,63 @@
             alert("✅ बिल और सभी रिकॉर्ड अपडेट हो गए!");
         }
 
-        // 16. Personal Income & Expense Ledger: Financial Year + Month-wise फ़ोल्डर + हर महीने का अलग Net Balance
+     // 16. Personal Income & Expense Ledger: चालू महीना डिफ़ॉल्ट, हाइड/शो ड्रॉपडाउन (5 FY + 12 महीने) और पिछले महीने में 3-स्टेप अनुमति
         let secIncMonthFilter = 'All';
+        let showLedgerFilterBox = false;
+
+        function getFiveFinancialYearsList() {
+            const curFy = getCurrentFinancialYearLabel(); // जैसे FY 2026-27
+            const m = curFy.match(/FY (\d{4})-/);
+            const baseYr = m ? parseInt(m[1], 10) : new Date().getFullYear();
+            const list = [];
+            for (let y = baseYr + 2; y >= baseYr - 2; y--) {
+                list.push(`FY ${y}-${String(y + 1).slice(-2)}`);
+            }
+            return list; // कुल 5 Financial Years (2 पिछले + 1 चालू + 2 आने वाले)
+        }
+
+        function get12MonthsForFy(fyLabel) {
+            const m = String(fyLabel || '').match(/FY (\d{4})-/);
+            const startYr = m ? parseInt(m[1], 10) : new Date().getFullYear();
+            const months = [];
+            for (let mo = 4; mo <= 12; mo++) months.push(`${startYr}-${String(mo).padStart(2, '0')}`);
+            for (let mo = 1; mo <= 3; mo++) months.push(`${startYr + 1}-${String(mo).padStart(2, '0')}`);
+            return months; // अप्रैल से मार्च तक पूरे 12 महीने
+        }
+
+        // पिछले महीने या पिछले FY में एंट्री करने पर 3-स्टेप सुरक्षा अनुमति
+        const _origSavePersonalLedgerEntry = savePersonalLedgerEntry;
+        savePersonalLedgerEntry = function(e) {
+            e.preventDefault();
+            const dateVal = (document.getElementById('pLedDate') || {}).value || '';
+            const curMonthYm = new Date().toISOString().split('T')[0].slice(0, 7);
+            const curFy = getCurrentFinancialYearLabel();
+
+            if (dateVal && dateVal.slice(0, 7) < curMonthYm) {
+                const entryMonthLbl = formatYearMonthLabel(dateVal.slice(0, 7));
+                const entryFyLbl = getFinancialYearLabel(dateVal);
+                const isOldFy = (entryFyLbl !== curFy);
+
+                const p1 = confirm(`⚠️ चेतावनी (अनुमति 1/3):\nआप पिछले महीने (${entryMonthLbl}${isOldFy ? ' - ' + entryFyLbl : ''}) में एंट्री करने जा रहे हैं!\n\nक्या आप सच में पिछली तारीख़ (${formatDisplayDate(dateVal)}) में एंट्री करना चाहते हैं?`);
+                if (!p1) return;
+
+                const p2 = confirm(`🛑 दोबारा जाँच लें (अनुमति 2/3):\nपिछले महीने (${entryMonthLbl}) में एंट्री करने से उस महीने का पुराना हिसाब और Net Balance बदल जाएगा।\n\nक्या यह एंट्री 100% सही है?`);
+                if (!p2) return;
+
+                const p3 = prompt(`🔐 अंतिम पुष्टि (अनुमति 3/3):\nपिछले महीने (${entryMonthLbl}) में एंट्री सेव करने के लिए नीचे "YES" लिखें:`);
+                if (!p3 || p3.trim().toUpperCase() !== 'YES') {
+                    alert("❌ एंट्री रद्द कर दी गई! आपका पिछला रिकॉर्ड सुरक्षित है।");
+                    return;
+                }
+            }
+            return _origSavePersonalLedgerEntry(e);
+        };
 
         const _origOpenExpModal = openExpenseModal;
         openExpenseModal = function() {
-            secIncMonthFilter = new Date().toISOString().split('T')[0].slice(0, 7); // चालू महीना (जैसे Dec 2026)
+            secIncFyFilter = getCurrentFinancialYearLabel();
+            secIncMonthFilter = new Date().toISOString().split('T')[0].slice(0, 7);
+            showLedgerFilterBox = false;
             _origOpenExpModal();
         };
 
@@ -5134,33 +5185,22 @@
             const tabExpBtn = document.getElementById('pLedTab-expense');
             if (tabIncBtn && tabExpBtn) {
                 tabIncBtn.className = !isExp
-                    ? "py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold bg-emerald-700 text-white shadow-md ring-2 ring-amber-400"
+                    ? "py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold bg-emerald-700 text-white shadow-md"
                     : "py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-200 text-slate-700 hover:bg-slate-300";
                 tabExpBtn.className = isExp
-                    ? "py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold bg-rose-700 text-white shadow-md ring-2 ring-amber-400"
+                    ? "py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold bg-rose-700 text-white shadow-md"
                     : "py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-200 text-slate-700 hover:bg-slate-300";
             }
 
             const todayStr = new Date().toISOString().split('T')[0];
-            const curMonthYm = todayStr.slice(0, 7);
             const curFy = getCurrentFinancialYearLabel();
-
-            const fySet = new Set([curFy]);
+            const fySet = new Set(getFiveFinancialYearsList());
             personalIncomes.forEach(x => { if (x.date) fySet.add(getFinancialYearLabel(x.date)); });
             expenses.forEach(x => { if (x.date) fySet.add(getFinancialYearLabel(x.date)); });
             const fyList = Array.from(fySet).sort().reverse();
 
-            // चुने हुए FY के अंदर सभी महीनों के फ़ोल्डर निकालना
-            const monthSet = new Set();
-            if (secIncFyFilter === 'All' || secIncFyFilter === curFy) monthSet.add(curMonthYm);
-            personalIncomes.forEach(x => {
-                if (x.date && (secIncFyFilter === 'All' || getFinancialYearLabel(x.date) === secIncFyFilter)) monthSet.add(x.date.slice(0, 7));
-            });
-            expenses.forEach(x => {
-                if (x.date && (secIncFyFilter === 'All' || getFinancialYearLabel(x.date) === secIncFyFilter)) monthSet.add(x.date.slice(0, 7));
-            });
-            const monthList = Array.from(monthSet).sort().reverse();
-            if (secIncMonthFilter !== 'All' && !monthSet.has(secIncMonthFilter)) secIncMonthFilter = 'All';
+            const activeFyForMonths = (secIncFyFilter === 'All') ? curFy : secIncFyFilter;
+            const month12List = get12MonthsForFy(activeFyForMonths);
 
             const matchesFyAndMonth = (d) => {
                 if (!d) return false;
@@ -5204,25 +5244,36 @@
             }).sort((a, b) => (b.item.date || '').localeCompare(a.item.date || ''));
 
             const scopeTitle = secIncMonthFilter === 'All' ? (secIncFyFilter === 'All' ? 'All FY' : secIncFyFilter) : formatYearMonthLabel(secIncMonthFilter);
-            const fyBtns = fyList.map(fy => `<button type="button" onclick="secIncFyFilter='${fy}';secIncMonthFilter='All';secIncPeriodFilter='All';renderPersonalIncomeLedger();" class="${secIncFyFilter===fy?'bg-red-900 text-white ring-2 ring-amber-400':'bg-slate-200 text-slate-800'} px-2.5 py-1 rounded-lg text-[11px] font-extrabold">📆 ${fy}</button>`).join('');
-            const monthBtns = monthList.map(ym => `<button type="button" onclick="secIncMonthFilter='${ym}';secIncPeriodFilter='All';renderPersonalIncomeLedger();" class="${secIncMonthFilter===ym?'bg-indigo-800 text-white ring-2 ring-amber-400':'bg-white border border-indigo-200 text-indigo-900'} px-2.5 py-1 rounded-lg text-[11px] font-extrabold">📂 ${formatYearMonthLabel(ym)}</button>`).join('');
 
             headerBox.innerHTML = `
                 <div class="bg-slate-100 p-3 rounded-xl border border-slate-300 space-y-2 text-xs font-extrabold">
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="text-slate-700">Financial Year:</span>
-                            <button type="button" onclick="secIncFyFilter='All';secIncMonthFilter='All';secIncPeriodFilter='All';renderPersonalIncomeLedger();" class="${secIncFyFilter==='All'?'bg-red-900 text-white ring-2 ring-amber-400':'bg-slate-200 text-slate-800'} px-2.5 py-1 rounded-lg text-[11px]">All FY</button>
-                            ${fyBtns}
+                        <div class="flex items-center gap-2">
+                            <span class="bg-indigo-900 text-white px-2.5 py-1 rounded-lg">📅 ${scopeTitle}</span>
+                            <button type="button" onclick="showLedgerFilterBox=!showLedgerFilterBox;renderPersonalIncomeLedger();" class="bg-white border border-indigo-300 text-indigo-900 hover:bg-indigo-50 px-2.5 py-1 rounded-lg text-[11px]">
+                                ${showLedgerFilterBox ? '🔼 फ़िल्टर छुपाएँ' : '🔽 महीना / FY बदलें'}
+                            </button>
                         </div>
                         <button type="button" onclick="exportPersonalLedgerCsv()" class="bg-teal-700 hover:bg-teal-600 text-white px-3 py-1 rounded-lg text-[11px]">⬇️ Export CSV</button>
                     </div>
 
-                    <div class="flex flex-wrap items-center gap-1.5 bg-indigo-50/70 p-2 rounded-lg border border-indigo-200">
-                        <span class="text-indigo-950">महीने-वार फ़ोल्डर:</span>
-                        <button type="button" onclick="secIncMonthFilter='All';secIncPeriodFilter='All';renderPersonalIncomeLedger();" class="${secIncMonthFilter==='All'?'bg-indigo-800 text-white ring-2 ring-amber-400':'bg-white border border-indigo-200 text-indigo-900'} px-2.5 py-1 rounded-lg text-[11px]">📂 All Months</button>
-                        ${monthBtns}
-                    </div>
+                    ${showLedgerFilterBox ? `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-indigo-50 p-2.5 rounded-xl border border-indigo-200 fade-in">
+                        <div>
+                            <label class="block text-[10.5px] text-indigo-950 mb-1">📆 Financial Year चुनें (5 Years):</label>
+                            <select onchange="secIncFyFilter=this.value;secIncMonthFilter='All';secIncPeriodFilter='All';renderPersonalIncomeLedger();" class="w-full bg-white border border-indigo-300 p-1.5 rounded-lg text-xs font-extrabold text-slate-800">
+                                <option value="All" ${secIncFyFilter==='All'?'selected':''}>All Financial Years</option>
+                                ${fyList.map(fy => `<option value="${fy}" ${secIncFyFilter===fy?'selected':''}>${fy}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10.5px] text-indigo-950 mb-1">📂 महीना चुनें (12 Months):</label>
+                            <select onchange="secIncMonthFilter=this.value;secIncPeriodFilter='All';renderPersonalIncomeLedger();" class="w-full bg-white border border-indigo-300 p-1.5 rounded-lg text-xs font-extrabold text-slate-800">
+                                <option value="All" ${secIncMonthFilter==='All'?'selected':''}>All 12 Months (${activeFyForMonths})</option>
+                                ${month12List.map(ym => `<option value="${ym}" ${secIncMonthFilter===ym?'selected':''}>${formatYearMonthLabel(ym)}</option>`).join('')}
+                            </select>
+                        </div>
+                    </div>` : ''}
 
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         <button type="button" onclick="secIncPeriodFilter=secIncPeriodFilter==='Today'?'All':'Today';renderPersonalIncomeLedger();" class="${secIncPeriodFilter==='Today'?'bg-purple-800 text-white':'bg-white text-slate-800 border'} p-2.5 rounded-xl text-left shadow-sm">
@@ -5245,9 +5296,9 @@
 
                     <div class="flex flex-wrap items-center gap-1.5">
                         <button type="button" onclick="secIncModeFilter='All';renderPersonalIncomeLedger();" class="${secIncModeFilter==='All'?'bg-slate-800 text-white':'bg-white border text-slate-700'} px-2.5 py-1 rounded-lg text-[11px]">All Modes (${scopedEntries.length})</button>
-                        <button type="button" onclick="secIncModeFilter=secIncModeFilter==='Cash'?'All':'Cash';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Cash'?'bg-amber-600 text-white ring-2 ring-slate-800':'bg-amber-50 border border-amber-300 text-amber-900'} px-2.5 py-1 rounded-lg text-[11px]">💵 Cash: ₹${cashSum}</button>
-                        <button type="button" onclick="secIncModeFilter=secIncModeFilter==='Online'?'All':'Online';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Online'?'bg-indigo-700 text-white ring-2 ring-amber-400':'bg-indigo-50 border border-indigo-300 text-indigo-900'} px-2.5 py-1 rounded-lg text-[11px]">📱 Online / UPI: ₹${onlineSum}</button>
-                        <button type="button" onclick="secIncModeFilter=secIncModeFilter==='Bank'?'All':'Bank';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Bank'?'bg-emerald-700 text-white ring-2 ring-amber-400':'bg-emerald-50 border border-emerald-300 text-emerald-900'} px-2.5 py-1 rounded-lg text-[11px]">🏦 Bank: ₹${bankSum}</button>
+                        <button type="button" onclick="secIncModeFilter=secIncModeFilter==='Cash'?'All':'Cash';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Cash'?'bg-amber-600 text-white':'bg-amber-50 border border-amber-300 text-amber-900'} px-2.5 py-1 rounded-lg text-[11px]">💵 Cash: ₹${cashSum}</button>
+                        <button type="button" onclick="secIncModeFilter=secIncModeFilter==='Online'?'All':'Online';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Online'?'bg-indigo-700 text-white':'bg-indigo-50 border border-indigo-300 text-indigo-900'} px-2.5 py-1 rounded-lg text-[11px]">📱 Online / UPI: ₹${onlineSum}</button>
+                        <button type="button" onclick="secIncModeFilter=secIncModeFilter==='Bank'?'All':'Bank';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Bank'?'bg-emerald-700 text-white':'bg-emerald-50 border border-emerald-300 text-emerald-900'} px-2.5 py-1 rounded-lg text-[11px]">🏦 Bank: ₹${bankSum}</button>
                     </div>
 
                     <input type="text" id="personalLedgerSearchInp" value="${(secIncSearchQuery || '').replace(/"/g, '&quot;')}" oninput="secIncSearchQuery=this.value;renderPersonalIncomeLedger();" placeholder="🔍 नाम, विवरण, तारीख (DD-MM-YYYY), माध्यम या राशि से खोजें..." class="w-full bg-white border border-slate-300 px-3 py-2 rounded-lg text-xs font-bold">
@@ -5276,7 +5327,7 @@
             }
         };
 
-        // 17. Collection Modal: Boys vs Girls कलेक्शन + Annual में FY व Month-wise फ़ोल्डर
+        // 17. Collection Modal: Boys vs Girls + Annual में साफ़ 5-Year FY और 12-Month ड्रॉपडाउन
         let _colModalMode = 'All', _colModalGender = 'All', _colModalSearch = '', _colModalRows = [];
         let _colModalFy = 'All', _colModalMonth = 'All';
 
@@ -5327,11 +5378,11 @@
 
         function renderFilteredCollectionBreakdown() {
             const isAnnual = (lastBreakdownPeriod === 'thisYear');
-            let fyFolderHtml = '';
-
+            let fyDropdownHtml = '';
             let baseRows = _colModalRows;
+
             if (isAnnual) {
-                const fySet = new Set([getCurrentFinancialYearLabel()]);
+                const fySet = new Set(getFiveFinancialYearsList());
                 _colModalRows.forEach(r => { if (r.p.date) fySet.add(getFinancialYearLabel(r.p.date)); });
                 const fyList = Array.from(fySet).sort().reverse();
 
@@ -5341,22 +5392,26 @@
                     const ym = (r.p.date || '').slice(0, 7);
                     if (ym) monthTotals[ym] = (monthTotals[ym] || 0) + r.amt;
                 });
-                const monthKeys = Object.keys(monthTotals).sort().reverse();
-                if (_colModalMonth !== 'All' && !monthTotals[_colModalMonth]) _colModalMonth = 'All';
 
+                const activeFyForMonths = (_colModalFy === 'All') ? getCurrentFinancialYearLabel() : _colModalFy;
+                const month12List = get12MonthsForFy(activeFyForMonths);
                 baseRows = fyRows.filter(r => _colModalMonth === 'All' || (r.p.date || '').startsWith(_colModalMonth));
 
-                fyFolderHtml = `
-                    <div class="bg-amber-50/80 border border-amber-200 p-2 rounded-xl space-y-1.5">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="text-amber-950">📆 Financial Year:</span>
-                            <button type="button" onclick="_colModalFy='All';_colModalMonth='All';renderFilteredCollectionBreakdown();" class="${_colModalFy==='All'?'bg-red-900 text-white ring-2 ring-amber-400':'bg-white border text-slate-800'} px-2 py-0.5 rounded-lg text-[11px]">All FY</button>
-                            ${fyList.map(fy => `<button type="button" onclick="_colModalFy='${fy}';_colModalMonth='All';renderFilteredCollectionBreakdown();" class="${_colModalFy===fy?'bg-red-900 text-white ring-2 ring-amber-400':'bg-white border text-slate-800'} px-2 py-0.5 rounded-lg text-[11px]">${fy}</button>`).join('')}
+                fyDropdownHtml = `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-amber-50 border border-amber-200 p-2.5 rounded-xl">
+                        <div>
+                            <label class="block text-[10.5px] text-amber-950 mb-1">📆 Financial Year चुनें (5 Years):</label>
+                            <select onchange="_colModalFy=this.value;_colModalMonth='All';renderFilteredCollectionBreakdown();" class="w-full bg-white border border-amber-300 p-1.5 rounded-lg text-xs font-extrabold text-slate-800">
+                                <option value="All" ${_colModalFy==='All'?'selected':''}>All Financial Years</option>
+                                ${fyList.map(fy => `<option value="${fy}" ${_colModalFy===fy?'selected':''}>${fy}</option>`).join('')}
+                            </select>
                         </div>
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="text-indigo-950">📂 Month Folders:</span>
-                            <button type="button" onclick="_colModalMonth='All';renderFilteredCollectionBreakdown();" class="${_colModalMonth==='All'?'bg-indigo-800 text-white ring-2 ring-amber-400':'bg-white border border-indigo-200 text-indigo-900'} px-2 py-0.5 rounded-lg text-[11px]">All Months</button>
-                            ${monthKeys.map(ym => `<button type="button" onclick="_colModalMonth='${ym}';renderFilteredCollectionBreakdown();" class="${_colModalMonth===ym?'bg-indigo-800 text-white ring-2 ring-amber-400':'bg-white border border-indigo-200 text-indigo-900'} px-2 py-0.5 rounded-lg text-[11px]">${formatYearMonthLabel(ym)}: ₹${monthTotals[ym]}</button>`).join('')}
+                        <div>
+                            <label class="block text-[10.5px] text-amber-950 mb-1">📂 महीना चुनें (12 Months):</label>
+                            <select onchange="_colModalMonth=this.value;renderFilteredCollectionBreakdown();" class="w-full bg-white border border-amber-300 p-1.5 rounded-lg text-xs font-extrabold text-slate-800">
+                                <option value="All" ${_colModalMonth==='All'?'selected':''}>All 12 Months (${activeFyForMonths})</option>
+                                ${month12List.map(ym => `<option value="${ym}" ${_colModalMonth===ym?'selected':''}>${formatYearMonthLabel(ym)} — ₹${monthTotals[ym] || 0}</option>`).join('')}
+                            </select>
                         </div>
                     </div>`;
             }
@@ -5385,13 +5440,13 @@
             if (sumBox) {
                 sumBox.className = "space-y-2 mb-3 text-xs font-extrabold";
                 sumBox.innerHTML = `
-                    ${fyFolderHtml}
+                    ${fyDropdownHtml}
                     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                        <button type="button" onclick="setColModalMode('All');setColModalGender('All');" class="${(_colModalMode==='All'&&_colModalGender==='All')?'bg-blue-700 text-white ring-2 ring-amber-400':'bg-blue-50 text-blue-900 border border-blue-200'} p-2 rounded-xl text-left cursor-pointer">👥 All (${baseRows.length})<br><span class="text-sm">₹${cashSum + onlineSum}</span></button>
-                        <button type="button" onclick="setColModalGender('Male')" class="${_colModalGender==='Male'?'bg-sky-700 text-white ring-2 ring-amber-400':'bg-sky-50 text-sky-900 border border-sky-200'} p-2 rounded-xl text-left cursor-pointer">👦 Boys (${boysCnt})<br><span class="text-sm">₹${boysSum}</span></button>
-                        <button type="button" onclick="setColModalGender('Female')" class="${_colModalGender==='Female'?'bg-pink-700 text-white ring-2 ring-amber-400':'bg-pink-50 text-pink-900 border border-pink-200'} p-2 rounded-xl text-left cursor-pointer">👧 Girls (${girlsCnt})<br><span class="text-sm">₹${girlsSum}</span></button>
-                        <button type="button" onclick="setColModalMode('Cash')" class="${_colModalMode==='Cash'?'bg-amber-600 text-white ring-2 ring-slate-900':'bg-slate-100 text-slate-900 border'} p-2 rounded-xl text-left cursor-pointer">💵 Cash<br><span class="text-sm">₹${cashSum}</span></button>
-                        <button type="button" onclick="setColModalMode('Online')" class="${_colModalMode==='Online'?'bg-indigo-700 text-white ring-2 ring-amber-400':'bg-indigo-50 text-indigo-800 border border-indigo-200'} p-2 rounded-xl text-left cursor-pointer">📱 Online<br><span class="text-sm">₹${onlineSum}</span></button>
+                        <button type="button" onclick="setColModalMode('All');setColModalGender('All');" class="${(_colModalMode==='All'&&_colModalGender==='All')?'bg-blue-700 text-white':'bg-blue-50 text-blue-900 border border-blue-200'} p-2 rounded-xl text-left cursor-pointer">👥 All (${baseRows.length})<br><span class="text-sm">₹${cashSum + onlineSum}</span></button>
+                        <button type="button" onclick="setColModalGender('Male')" class="${_colModalGender==='Male'?'bg-sky-700 text-white':'bg-sky-50 text-sky-900 border border-sky-200'} p-2 rounded-xl text-left cursor-pointer">👦 Boys (${boysCnt})<br><span class="text-sm">₹${boysSum}</span></button>
+                        <button type="button" onclick="setColModalGender('Female')" class="${_colModalGender==='Female'?'bg-pink-700 text-white':'bg-pink-50 text-pink-900 border border-pink-200'} p-2 rounded-xl text-left cursor-pointer">👧 Girls (${girlsCnt})<br><span class="text-sm">₹${girlsSum}</span></button>
+                        <button type="button" onclick="setColModalMode('Cash')" class="${_colModalMode==='Cash'?'bg-amber-600 text-white':'bg-slate-100 text-slate-900 border'} p-2 rounded-xl text-left cursor-pointer">💵 Cash<br><span class="text-sm">₹${cashSum}</span></button>
+                        <button type="button" onclick="setColModalMode('Online')" class="${_colModalMode==='Online'?'bg-indigo-700 text-white':'bg-indigo-50 text-indigo-800 border border-indigo-200'} p-2 rounded-xl text-left cursor-pointer">📱 Online<br><span class="text-sm">₹${onlineSum}</span></button>
                         <div class="bg-emerald-50 p-2 rounded-xl border border-emerald-200 text-emerald-800 text-left">🏦 Shown (${shown.length})<br><span class="text-sm">₹${shownTotal}</span></div>
                     </div>
                     <input type="text" id="colModalSearchInp" value="${_colModalSearch.replace(/"/g, '&quot;')}" oninput="onColModalSearch(this.value)" placeholder="🔍 इस कलेक्शन में ID, नाम, मोबाइल, राशि या तारीख से खोजें..." class="w-full border border-slate-300 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-50">`;
@@ -5417,6 +5472,18 @@
                         </td>
                     </tr>`).join('');
         }
+
+        // 18. Expired Members बटन से डबल बॉर्डर (ring-2) हटाना
+        const _origRenderForBorder = renderStudentList;
+        renderStudentList = function() {
+            _origRenderForBorder();
+            const expBar = document.getElementById('autoExpiredCornerBar');
+            if (expBar) {
+                expBar.querySelectorAll('button').forEach(btn => {
+                    btn.classList.remove('ring-2', 'ring-amber-400');
+                });
+            }
+        };
     </script>
 </body>
 </html>
