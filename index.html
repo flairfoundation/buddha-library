@@ -5212,6 +5212,9 @@
             const scopedIncomeTotal = personalIncomes.filter(inc => matchesFyAndMonth(inc.date)).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
             const scopedExpenseTotal = expenses.filter(ex => matchesFyAndMonth(ex.date)).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
             const netBalance = scopedIncomeTotal - scopedExpenseTotal;
+            const fyFullIncome = personalIncomes.filter(inc => inc.date && getFinancialYearLabel(inc.date) === activeFyForMonths).reduce((a, b) => a + (parseFloat(b.amount) || 0), 0);
+         const fyFullExpense = expenses.filter(ex => ex.date && getFinancialYearLabel(ex.date) === activeFyForMonths).reduce((a, b) => a + (parseFloat(ex.amount) || 0), 0);
+         const fyFullNet = fyFullIncome - fyFullExpense;
 
             const activeArr = isExp ? expenses : personalIncomes;
             const scopedEntries = activeArr.map((item, idx) => ({ item, idx })).filter(o => matchesFyAndMonth(o.item.date));
@@ -5274,6 +5277,14 @@
                             </select>
                         </div>
                     </div>` : ''}
+                    <div class="bg-slate-800 text-white px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-sm border border-amber-400/50">
+                        <span class="text-yellow-300">📆 ${activeFyForMonths} (पूरा साल):</span>
+                        <div class="flex flex-wrap items-center gap-3">
+                            <span class="text-emerald-300">💰 कुल आय: ₹${fyFullIncome}</span>
+                            <span class="text-rose-300">📉 कुल खर्च: ₹${fyFullExpense}</span>
+                            <span class="text-amber-300">📊 कुल बचत: ₹${fyFullNet}</span>
+                        </div>
+                    </div>
 
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         <button type="button" onclick="secIncPeriodFilter=secIncPeriodFilter==='Today'?'All':'Today';renderPersonalIncomeLedger();" class="${secIncPeriodFilter==='Today'?'bg-purple-800 text-white':'bg-white text-slate-800 border'} p-2.5 rounded-xl text-left shadow-sm">
