@@ -4441,7 +4441,8 @@
                 const idx = parseInt(editIdxStr, 10);
                 const st = students[idx];
                 if (st) {
-                    if ((parseFloat(st.remainingDue) || 0) <= 0) {
+                    const todayCheck = new Date().toISOString().split('T')[0];
+                    if ((parseFloat(st.remainingDue) || 0) <= 0 && st.validUpto && st.validUpto >= todayCheck) {
                         st.promiseDate = '';
                     }
                     if (!st.paymentHistory) st.paymentHistory = [];
@@ -4775,7 +4776,7 @@
             }
         };
 
-        // 9. लिस्ट रेंडरिंग: Receipt No सर्च, Shift फ़िल्टर, OUT बटन केवल Expired में, डबल बॉर्डर हटाना
+        // 9. लिस्ट रेंडरिंग: Receipt No सर्च, Shift फ़िल्टर, OUT बटन केवल Expired में, Total में नॉर्मल व Expired/Promise में पूरा विवरण
         const _origRenderListMaster = renderStudentList;
         renderStudentList = function() {
             applyUiPolish();
@@ -4802,6 +4803,8 @@
             if (!container) return;
 
             let visibleAfterShift = 0;
+            const todayStrCard = new Date().toISOString().split('T')[0];
+
             container.querySelectorAll('h3[onclick^="openProfileModal("]').forEach(h3 => {
                 const m = h3.getAttribute('onclick').match(/openProfileModal\((\d+)\)/);
                 if (!m) return;
@@ -4832,11 +4835,18 @@
                     if (box.innerText.includes('OUT Date:') || box.innerText.includes('Re-IN Date:')) box.remove();
                 });
 
-                if ((parseFloat(s.remainingDue) || 0) <= 0) {
-                    card.querySelectorAll('div.bg-red-50').forEach(box => {
-                        if (box.innerText.includes('Promise:') || box.innerText.includes('वादा फेल')) box.remove();
-                    });
-                }
+                const isActCard = s.validUpto && s.validUpto >= todayStrCard;
+                const remDueCard = parseFloat(s.remainingDue) || 0;
+                const isFullyClear = (remDueCard <= 0 && isActCard);
+
+                // Total Members में नॉर्मल दिखेगा; Expired / Promise / Search में Promise, वादा फेल और WhatsApp रिमाइंडर साफ़ दिखेगा
+                card.querySelectorAll('div.bg-red-50').forEach(box => {
+                    if (box.innerText.includes('Promise:') || box.innerText.includes('वादा फेल') || box.innerText.includes('Sent:')) {
+                        if ((!rawQuery && currentTab === 'all') || (isFullyClear && !s.promiseDate)) {
+                            box.remove();
+                        }
+                    }
+                });
             });
 
             if (!rawQuery && selectedShiftFilter !== 'All' && visibleAfterShift === 0) {
