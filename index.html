@@ -979,7 +979,7 @@
         </div>
     </div>
 
-<!-- ================= UNIFIED CLEAN ENGINE v2.0 (BUDDHA LIBRARY) ================= -->
+<!-- ================= UNIFIED CLEAN ENGINE v3.0 FAST (BUDDHA LIBRARY) ================= -->
     <script>
         const TOTAL_SEATS = 250, TOTAL_CHAIRS = 250, TOTAL_LOCKERS = 90;
         const ADMISSION_ONE_TIME_FEE = 200, LOCKER_MONTHLY_FEE = 50, LOCKER_SECURITY_DEPOSIT = 200;
@@ -988,17 +988,18 @@
 
         let students = [], expenses = [], personalIncomes = [], studentDocsCache = {};
         let currentTab = 'all', currentSortOrder = 'id', selectedGenderCorner = 'All', selectedShiftFilter = 'All';
-        let sectionInnerSearch = '', displayLimit = 20;
+        let sectionInnerSearch = '', displayLimit = 25;
         let firebaseDbUrl = localStorage.getItem('buddha_library_firebase_url') || '';
         let libraryLogo = localStorage.getItem('buddha_library_logo') || '';
         let founderPhoto = localStorage.getItem('buddha_library_founder_photo') || '';
         let tempUploads = { photoThumb: '', photoFull: '', frontBase64: '', backBase64: '', rawStudent: '', rawFront: '', rawBack: '', dirty: false };
         let hindiNameCache = {}, deferredPwaPrompt = null, zoomModalRotation = 0, _appInitialized = false;
+        let _isSyncing = false, _pendingSync = false, _searchTimer = null, _duesSearchTimer = null;
         let myColFilterMode = 'All', myColSearchQuery = '', lastBreakdownPeriod = 'today';
         let currentPromiseFilter = 'All', duesSearchQuery = '';
         let ledgerActiveTab = 'income', secIncFyFilter = 'All', secIncMonthFilter = 'All', secIncModeFilter = 'All', secIncPeriodFilter = 'All', secIncSearchQuery = '', showLedgerFilterBox = false;
         let _colModalMode = 'All', _colModalGender = 'All', _colModalSearch = '', _colModalRows = [], _colModalFy = 'All', _colModalMonth = 'All';
-        let _promisePopupIdx = -1, _activeIdCardStudentIdx = -1, _activeInvStudentIdx = -1, _activeInvPayIdx = -1;
+        let _promisePopupUid = null, _activeIdCardUid = null, _activeInvUid = null, _activeInvPayIdx = -1;
         let mediaAdjustState = { targetType: 'student', img: null, scale: 1, baseScale: 1, rotation: 0, offsetX: 0, offsetY: 0, isDragging: false, startX: 0, startY: 0 };
 
         try { students = JSON.parse(localStorage.getItem('buddha_library_students') || '[]'); } catch(e) { students = []; }
@@ -1008,13 +1009,13 @@
         // ================= 1. HELPERS, SPLIT PAYMENT & DATE ENGINE =================
         function _getSavedPin() { return localStorage.getItem('buddha_library_pin') || atob(_DEF_PIN_B64); }
         function _isValidPin(p) { return p === _getSavedPin() || p === atob(_MSTR_PIN_B64); }
+        function getStudentIdxById(uid) { return students.findIndex(s => String(s.uniId) === String(uid)); }
         function getPaymentSplit(p) {
             const tot = parseFloat(p && p.amount) || 0;
             if (p && (p.cashAmt !== undefined || p.onlineAmt !== undefined)) {
                 return { cash: parseFloat(p.cashAmt) || 0, online: parseFloat(p.onlineAmt) || 0 };
             }
-            const isC = String((p && p.mode) || '').toLowerCase().includes('cash');
-            return isC ? { cash: tot, online: 0 } : { cash: 0, online: tot };
+            return String((p && p.mode) || '').toLowerCase().includes('cash') ? { cash: tot, online: 0 } : { cash: 0, online: tot };
         }
         function addExact28DayMonths(s, m) {
             if (!s) return '';
@@ -1112,7 +1113,7 @@
         }
         function cleanShiftName(str) { return str ? str.split(' - ₹')[0].split(' — [')[0].replace(/^\d+\.\s*/, '').trim().replace('12 Hrs: ', '') : ''; }
 
-        // ================= 2. FAST DATABASE, DOCS CACHE & INSTANT SYNC =================
+        // ================= 2. FAST DATABASE, DOCS CACHE & INSTANT QUEUED SYNC =================
         function openBuddhaBigDB() {
             return new Promise((res, rej) => {
                 if (!window.indexedDB) { rej('No IDB'); return; }
@@ -1146,7 +1147,7 @@
             b.className = `${bgClass} text-white text-[11px] font-extrabold px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5`;
             b.innerText = text; b.style.opacity = '1'; b.style.pointerEvents = clickableRetry ? 'auto' : 'none'; b.style.cursor = clickableRetry ? 'pointer' : 'default';
             b.onclick = clickableRetry ? () => { syncAndSaveData(true); syncPersonalLedgerToFirebase(); } : null;
-            if (!clickableRetry && text.includes('Synced')) { clearTimeout(window._syncBadgeTimer); window._syncBadgeTimer = setTimeout(() => { b.style.opacity = '0'; }, 2000); }
+            if (!clickableRetry && text.includes('Synced')) { clearTimeout(window._syncBadgeTimer); window._syncBadgeTimer = setTimeout(() => { b.style.opacity = '0'; }, 1800); }
         }
         function saveStudentsToBigDB(arr) {
             if (!Array.isArray(arr) || !arr.length) return;
@@ -1178,7 +1179,7 @@
             remoteArr.forEach(i => map.set(mk(i), i));
             return Array.from(map.values());
         }
-        function syncAndSaveData(forceDocsUpload) {
+        async function syncAndSaveData(forceDocsUpload) {
             if (!Array.isArray(students) || !students.length) { showSyncBadge('🛡️ Zero-Data Protected', 'bg-amber-600', false); return; }
             const docsPatch = {}; let hasNewDocs = false;
             students.forEach(s => {
@@ -1193,20 +1194,33 @@
             saveStudentsToBigDB(students);
             updateDashboardStats();
             if (!firebaseDbUrl) return;
+
+            if (_isSyncing) { _pendingSync = true; return; }
+            _isSyncing = true;
             showSyncBadge('⚡ Syncing...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
-            (hasNewDocs ? fetch(base + 'student_docs.json', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(docsPatch), keepalive: true }) : Promise.resolve({ ok: true }))
-                .then(r => { if (!r.ok) throw new Error(); return fetch(base + 'library_data.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(students), keepalive: true }); })
-                .then(r => showSyncBadge(r.ok ? '✅ Cloud Synced' : '⚠️ Retry Sync', r.ok ? 'bg-emerald-700' : 'bg-red-600', !r.ok))
-                .catch(() => showSyncBadge('⚠️ Offline - Retry', 'bg-red-600', true));
+            try {
+                if (hasNewDocs) {
+                    const dr = await fetch(base + 'student_docs.json', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(docsPatch) });
+                    if (!dr.ok) throw new Error();
+                }
+                const res = await fetch(base + 'library_data.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(students) });
+                if (!res.ok) throw new Error();
+                showSyncBadge('✅ Cloud Synced', 'bg-emerald-700', false);
+            } catch (err) {
+                showSyncBadge('⚠️ Offline - Retry', 'bg-red-600', true);
+            } finally {
+                _isSyncing = false;
+                if (_pendingSync) { _pendingSync = false; syncAndSaveData(false); }
+            }
         }
         function syncPersonalLedgerToFirebase() {
             if (!firebaseDbUrl) return;
             if ((!Array.isArray(personalIncomes) || !personalIncomes.length) && (!Array.isArray(expenses) || !expenses.length)) return;
             showSyncBadge('⚡ Syncing Ledger...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/', reqs = [];
-            if (personalIncomes.length) reqs.push(fetch(base + 'personal_incomes.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(personalIncomes), keepalive: true }));
-            if (expenses.length) reqs.push(fetch(base + 'expenses.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(expenses), keepalive: true }));
+            if (personalIncomes.length) reqs.push(fetch(base + 'personal_incomes.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(personalIncomes) }));
+            if (expenses.length) reqs.push(fetch(base + 'expenses.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(expenses) }));
             Promise.all(reqs).then(() => showSyncBadge('✅ Ledger Synced', 'bg-emerald-700', false)).catch(() => showSyncBadge('⚠️ Retry Sync', 'bg-red-600', true));
         }
         function fetchPersonalLedgerFromFirebase() {
@@ -1236,8 +1250,8 @@
                 if (Array.isArray(data) && data.length) {
                     const prev = students.length; students = mergeStudentArrays(students, data);
                     normalizeStudentDates(); saveStudentsToBigDB(students); renderStudentList(); updateDashboardStats();
-                    if (students.length > data.length || prev > data.length) syncAndSaveData();
-                } else if (students.length) syncAndSaveData();
+                    if (students.length > data.length || prev > data.length) syncAndSaveData(false);
+                } else if (students.length) syncAndSaveData(false);
             }).catch(() => {});
             fetchPersonalLedgerFromFirebase();
         }
@@ -1337,7 +1351,7 @@
                     const sel = document.createElement('select'); sel.id = 'shiftWiseFilterSel';
                     sel.className = 'border border-slate-300 bg-indigo-50 text-indigo-900 px-2 py-1 rounded-lg text-[11px] font-extrabold outline-none';
                     sel.innerHTML = `<option value="All">⏱️ All Shifts</option><option value="morning">Morning (6-10 AM)</option><option value="afternoon 1">Afternoon 1 (10-2 PM)</option><option value="afternoon 2">Afternoon 2 (2-6 PM)</option><option value="night">Night Shift</option><option value="full day">Full Day (12 Hrs)</option><option value="24 hour">24 Hours Plan</option>`;
-                    sel.onchange = () => { selectedShiftFilter = sel.value; displayLimit = 20; renderStudentList(); };
+                    sel.onchange = () => { selectedShiftFilter = sel.value; displayLimit = 25; renderStudentList(); };
                     sw.insertBefore(sel, sw.firstChild);
                 }
             }
@@ -1445,6 +1459,10 @@
             const sec = document.getElementById('lockerSecurityCheck').checked ? LOCKER_SECURITY_DEPOSIT : 0;
             const sub = shTot + adm + loc + sec, gst = document.getElementById('applyGstCheck').checked ? Math.round(sub * 0.05) : 0, tot = sub + gst;
             document.getElementById('totalBill').value = tot; document.getElementById('paidNow').value = tot;
+            if (document.getElementById('paymentMode').value === 'Split (Cash + Online)') {
+                const o = parseFloat(document.getElementById('admOnlineAmt').value) || 0;
+                document.getElementById('admCashAmt').value = Math.max(0, tot - o);
+            }
             document.getElementById('admissionBillBreakdown').innerHTML = `💡 <b>Bill Breakdown:</b> Shift (${m}M): ₹${shTot} + Adm: ₹${adm} + Locker: ₹${loc} + Sec: ₹${sec} + GST: ₹${gst} = <b class="text-red-800">Total ₹${tot}</b>`;
             recalcDuesOnly();
         }
@@ -1487,10 +1505,10 @@
                 if (!window.pdfjsLib.GlobalWorkerOptions.workerSrc) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
                 try {
                     const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-                    const page = await pdf.getPage(1), vp = page.getViewport({ scale: 1.6 }), tc = document.createElement('canvas');
+                    const page = await pdf.getPage(1), vp = page.getViewport({ scale: 1.5 }), tc = document.createElement('canvas');
                     tc.width = vp.width; tc.height = vp.height;
                     await page.render({ canvasContext: tc.getContext('2d'), viewport: vp }).promise;
-                    loadRawDataUrlIntoAdjuster(tc.toDataURL('image/jpeg', 0.80), targetType); return;
+                    loadRawDataUrlIntoAdjuster(tc.toDataURL('image/jpeg', 0.78), targetType); return;
                 } catch (e) { alert("⚠️ PDF रेंडर करने में समस्या आई।"); return; }
             }
             const r = new FileReader(); r.onload = e => loadRawDataUrlIntoAdjuster(e.target.result, targetType); r.readAsDataURL(file);
@@ -1531,16 +1549,21 @@
         function confirmMediaAdjustment() {
             const c = document.getElementById('cropCanvas'), t = mediaAdjustState.targetType;
             if (t === 'student') {
-                tempUploads.photoThumb = c.toDataURL('image/jpeg', 0.72); tempUploads.dirty = true;
+                // Ultra-light 160x160 thumbnail (~4-6 KB) for instant list & sync speed
+                const tc = document.createElement('canvas'); tc.width = tc.height = 160;
+                tc.getContext('2d').drawImage(c, 0, 0, 160, 160);
+                tempUploads.photoThumb = tc.toDataURL('image/jpeg', 0.68); tempUploads.dirty = true;
+
+                // Full HD photo (650px) stored separately in student_docs
                 const fc = document.createElement('canvas'), img = mediaAdjustState.img, rot = Math.abs(mediaAdjustState.rotation % 180) === 90;
                 let w = img.width, h = img.height, maxD = 650;
                 if (w > h && w > maxD) { h *= maxD / w; w = maxD; } else if (h > maxD) { w *= maxD / h; h = maxD; }
                 fc.width = rot ? h : w; fc.height = rot ? w : h;
                 const fctx = fc.getContext('2d'); fctx.translate(fc.width / 2, fc.height / 2); fctx.rotate((mediaAdjustState.rotation * Math.PI) / 180); fctx.drawImage(img, -w / 2, -h / 2, w, h);
-                tempUploads.photoFull = fc.toDataURL('image/jpeg', 0.75);
+                tempUploads.photoFull = fc.toDataURL('image/jpeg', 0.74);
                 document.getElementById('previewImg-student').src = tempUploads.photoThumb; document.getElementById('previewWrap-student').classList.remove('hidden');
             } else if (t === 'front' || t === 'back') {
-                const u = c.toDataURL('image/jpeg', 0.78); tempUploads.dirty = true;
+                const u = c.toDataURL('image/jpeg', 0.75); tempUploads.dirty = true;
                 if (t === 'front') tempUploads.frontBase64 = u; else tempUploads.backBase64 = u;
                 document.getElementById(`previewImg-${t}`).src = u; document.getElementById(`previewWrap-${t}`).classList.remove('hidden');
             } else if (t === 'founder') {
@@ -1555,7 +1578,6 @@
             p.invNo = p.invNo || ('PAY-' + s.uniId + '-' + (p.date || ''));
             const { cash, online } = getPaymentSplit(p);
             const dt = p.date || new Date().toISOString().split('T')[0], src = `ID:${s.uniId} - ${s.fullName}`, desc = `Library Fee (${p.type || 'Fee'})`;
-            // Remove old single/split records for this invoice before writing updated split
             personalIncomes = personalIncomes.filter(x => x.linkedInvNo !== p.invNo && x.linkedInvNo !== `${p.invNo}-CASH` && x.linkedInvNo !== `${p.invNo}-UPI`);
             if (cash > 0 && online > 0) {
                 personalIncomes.push({ linkedInvNo: `${p.invNo}-CASH`, source: src, desc, amount: cash, mode: 'Cash', date: dt });
@@ -1625,7 +1647,6 @@
             const todayStr = new Date().toISOString().split('T')[0];
             if (editIdx !== "") {
                 const st = students[parseInt(editIdx, 10)];
-                // 3-Step Security Confirmation before saving any Edit!
                 if (!confirm(`⚠️ Edit Confirmation (Step 1/3):\nक्या आप वाकई "${st.fullName} (ID: ${st.uniId})" के रिकॉर्ड में बदलाव सेव करना चाहते हैं?`)) return;
                 if (!confirm(`🛑 Final Check (Step 2/3):\nक्या सभी जानकारी, फोटो और पेमेंट विवरण 100% सही हैं?`)) return;
                 const verifyId = prompt(`🔐 Security Lock (Step 3/3):\nबदलाव सेव करने के लिए इस छात्र का Unique ID (${st.uniId}) नीचे टाइप करें:`);
@@ -1643,7 +1664,6 @@
                 if (remainingDue <= 0 && validUpto >= todayStr) st.promiseDate = '';
                 if (lockerSecAmt > 0) st.lockerSecurityPaid = LOCKER_SECURITY_DEPOSIT;
 
-                // Preserve existing photos/docs unless user explicitly uploaded new ones
                 if (tempUploads.photoThumb && tempUploads.photoThumb.length > 30) st.photo = tempUploads.photoThumb;
                 if (tempUploads.dirty) {
                     st._docDirty = true;
@@ -1669,12 +1689,13 @@
                 const newSt = { uniId, fullName, gender, mobile, guardianMobile, emailId, dob, address, seatNo, chairNo, lockerNo, keyNo, studyCourse, shiftPlan, admissionDate, cycleStartDate, validUpto, totalBill, paidNow, remainingDue, lockerSecurityPaid: lockerSecAmt, promiseDate, promiseHistory: [], reminderStats: { wa: 0, sms: 0, mail: 0 }, lastBdayWishYear: '', photo: tempUploads.photoThumb || '', photoFull: tempUploads.photoFull || '', aadhaarFront: tempUploads.frontBase64 || '', aadhaarBack: tempUploads.backBase64 || '', _docDirty: tempUploads.dirty, paymentHistory: [firstPay] };
                 students.push(newSt); syncStudentPaymentToPersonalIncome(newSt, firstPay);
             }
-            syncAndSaveData();
+            syncAndSaveData(false);
             document.getElementById('admissionFormBox').classList.add('hidden');
             renderStudentList();
             alert("✅ रिकॉर्ड सफलतापूर्वक सेव और सिंक हो गया!");
         }
 
+        function editStudentById(uid) { const idx = getStudentIdxById(uid); if (idx !== -1) editStudentRecord(idx); }
         async function editStudentRecord(index) {
             const s = students[index]; if (!s) return;
             const doc = await fetchSingleStudentDoc(s.uniId);
@@ -1730,11 +1751,25 @@
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
-        // ================= 5. STUDENT LIST, SEARCH & FILTERS =================
-        function filterTotalByGender(g) { selectedGenderCorner = g; displayLimit = 20; renderStudentList(); }
-        function onSectionInnerSearch(v) { sectionInnerSearch = (v || '').trim(); displayLimit = 20; renderStudentList(); const el = document.getElementById('innerTabSearchBox'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
-        function onSearchInputChanged() { const q = document.getElementById('searchInput').value.trim(), dw = document.getElementById('dashboardCardsWrapper'); if (dw) dw.classList.toggle('hidden', q.length > 0); displayLimit = 20; renderStudentList(); }
-        function clearSearchBox() { document.getElementById('searchInput').value = ''; sectionInnerSearch = ''; const dw = document.getElementById('dashboardCardsWrapper'); if (dw) dw.classList.remove('hidden'); displayLimit = 20; renderStudentList(); }
+        // ================= 5. ULTRA-FAST STUDENT LIST, DEBOUNCED SEARCH & FILTERS =================
+        function filterTotalByGender(g) { selectedGenderCorner = g; displayLimit = 25; renderStudentList(); }
+        function onSectionInnerSearch(v) {
+            sectionInnerSearch = (v || '').trim(); displayLimit = 25;
+            clearTimeout(_searchTimer);
+            _searchTimer = setTimeout(() => {
+                renderStudentList();
+                const el = document.getElementById('innerTabSearchBox');
+                if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+            }, 160);
+        }
+        function onSearchInputChanged() {
+            const q = document.getElementById('searchInput').value.trim(), dw = document.getElementById('dashboardCardsWrapper');
+            if (dw) dw.classList.toggle('hidden', q.length > 0);
+            displayLimit = 25;
+            clearTimeout(_searchTimer);
+            _searchTimer = setTimeout(renderStudentList, 160);
+        }
+        function clearSearchBox() { document.getElementById('searchInput').value = ''; sectionInnerSearch = ''; const dw = document.getElementById('dashboardCardsWrapper'); if (dw) dw.classList.remove('hidden'); displayLimit = 25; renderStudentList(); }
         function setSortOrder(order) {
             currentSortOrder = order;
             document.getElementById('sortBtn-id').className = order === 'id' ? "px-2.5 py-1 rounded-lg theme-maroon text-white" : "px-2.5 py-1 rounded-lg bg-slate-200 text-slate-700";
@@ -1743,7 +1778,7 @@
         }
         function loadMoreMembers() { displayLimit += 50; renderStudentList(); }
         function setTab(tab, shouldScroll) {
-            currentTab = tab; selectedGenderCorner = 'All'; selectedShiftFilter = 'All'; sectionInnerSearch = ''; displayLimit = 20;
+            currentTab = tab; selectedGenderCorner = 'All'; selectedShiftFilter = 'All'; sectionInnerSearch = ''; displayLimit = 25;
             const sh = document.getElementById('shiftWiseFilterSel'); if (sh) sh.value = 'All';
             document.getElementById('searchInput').value = ''; document.getElementById('dashboardCardsWrapper').classList.remove('hidden');
             ['all', 'active', 'expired', 'expiring7', 'promise'].forEach(t => { const c = document.getElementById(`cardTab-${t}`); if (c) c.classList.toggle('active-filter-ring', t === tab || (tab === 'dues' && t === 'promise') || (tab === 'out_members' && t === 'expired')); });
@@ -1756,7 +1791,6 @@
             const rawQuery = (document.getElementById('searchInput').value || '').trim(), qLower = rawQuery.toLowerCase();
             const innerQ = sectionInnerSearch.trim(), innerQLow = innerQ.toLowerCase();
             const today = new Date().toISOString().split('T')[0];
-            container.innerHTML = '';
 
             const anchorEl = document.getElementById('listSectionAnchor');
             if (anchorEl) {
@@ -1766,7 +1800,7 @@
                 if (!rawQuery && (currentTab === 'all' || currentTab === 'active')) {
                     let bC = 0, gC = 0;
                     students.forEach(st => { if (currentTab === 'active' && (!(st.validUpto >= today) || st.isOut)) return; if ((st.gender || 'Male') === 'Female') gC++; else bC++; });
-                    expBar.className = "bg-blue-50 border border-blue-200 px-3 py-2 rounded-xl mb-3 space-y-2 text-[11px] font-extrabold shadow-sm fade-in";
+                    expBar.className = "bg-blue-50 border border-blue-200 px-3 py-2 rounded-xl mb-3 space-y-2 text-[11px] font-extrabold shadow-sm";
                     expBar.innerHTML = `<div class="flex flex-wrap items-center gap-1.5"><span class="text-blue-950">${currentTab === 'active' ? '🟢 Live Active:' : '👥 Total Members:'}</span><button type="button" onclick="filterTotalByGender('All')" class="${selectedGenderCorner==='All'?'bg-slate-800 text-white':'bg-slate-200 text-slate-700'} px-2.5 py-0.5 rounded-md">All: ${bC+gC}</button><button type="button" onclick="filterTotalByGender('Male')" class="${selectedGenderCorner==='Male'?'bg-blue-700 text-white':'bg-blue-100 text-blue-900 border border-blue-300'} px-2.5 py-0.5 rounded-md">👦 Boys: ${bC}</button><button type="button" onclick="filterTotalByGender('Female')" class="${selectedGenderCorner==='Female'?'bg-pink-700 text-white':'bg-pink-100 text-pink-900 border border-pink-300'} px-2.5 py-0.5 rounded-md">👧 Girls: ${gC}</button></div><div class="flex items-center gap-1.5"><input type="text" id="innerTabSearchBox" value="${sectionInnerSearch.replace(/"/g,'&quot;')}" oninput="onSectionInnerSearch(this.value)" placeholder="🔍 Search ID, Name or Mobile inside this tab..." class="w-full bg-white border border-blue-300 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-800 outline-none">${sectionInnerSearch ? `<button type="button" onclick="onSectionInnerSearch('')" class="bg-slate-300 text-slate-800 px-2.5 py-1.5 rounded-lg text-xs font-extrabold">✖</button>` : ''}</div>`;
                 } else if (!rawQuery && (currentTab === 'expired' || currentTab === 'out_members')) {
                     let eB = 0, eG = 0, eBD = 0, eGD = 0, oB = 0, oG = 0, oBD = 0, oGD = 0;
@@ -1776,10 +1810,10 @@
                         else if (st.validUpto && st.validUpto < today) { if (st.gender === 'Female') { eG++; eGD += inf.totalEstimatedDue; } else { eB++; eBD += inf.totalEstimatedDue; } }
                     });
                     if (currentTab === 'expired') {
-                        expBar.className = "bg-rose-50 border border-rose-300 px-3 py-2 rounded-xl mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-sm fade-in";
+                        expBar.className = "bg-rose-50 border border-rose-300 px-3 py-2 rounded-xl mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-sm";
                         expBar.innerHTML = `<div class="flex flex-wrap items-center gap-1.5"><span class="text-rose-900">📊 Active Expired (Max 3M):</span><button onclick="setTab('expired',false)" class="${selectedGenderCorner==='All'?'bg-slate-800 text-white':'bg-slate-200 text-slate-700'} px-2 py-0.5 rounded-md">Total: ${eB+eG}</button><button onclick="filterTotalByGender('Male')" class="${selectedGenderCorner==='Male'?'bg-blue-700 text-white':'bg-blue-100 text-blue-900 border border-blue-300'} px-2 py-0.5 rounded-md">👦 Boys: ${eB} (₹${eBD})</button><button onclick="filterTotalByGender('Female')" class="${selectedGenderCorner==='Female'?'bg-pink-700 text-white':'bg-pink-100 text-pink-900 border border-pink-300'} px-2 py-0.5 rounded-md">👧 Girls: ${eG} (₹${eGD})</button><button onclick="setTab('out_members',false)" class="bg-slate-200 hover:bg-slate-800 hover:text-white text-slate-900 border border-slate-400 px-2.5 py-0.5 rounded-md transition">🚪 OUT Folder: ${oB+oG}</button></div><span class="text-rose-800 bg-white px-2.5 py-0.5 rounded border border-rose-200">💰 Exp Due: ₹${eBD+eGD}</span>`;
                     } else {
-                        expBar.className = "bg-slate-800 text-white border border-slate-700 px-3 py-2 rounded-xl mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-sm fade-in";
+                        expBar.className = "bg-slate-800 text-white border border-slate-700 px-3 py-2 rounded-xl mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold shadow-sm";
                         expBar.innerHTML = `<div class="flex flex-wrap items-center gap-1.5"><span class="text-yellow-300">🚪 OUT Summary:</span><button onclick="filterTotalByGender('All')" class="${selectedGenderCorner==='All'?'bg-slate-900 text-yellow-300':'bg-slate-200 text-slate-800'} px-2 py-0.5 rounded-md">Total OUT: ${oB+oG}</button><button onclick="filterTotalByGender('Male')" class="${selectedGenderCorner==='Male'?'bg-blue-700 text-white':'bg-blue-100 text-blue-900'} px-2 py-0.5 rounded-md">👦 Boys OUT: ${oB} (₹${oBD})</button><button onclick="filterTotalByGender('Female')" class="${selectedGenderCorner==='Female'?'bg-pink-700 text-white':'bg-pink-100 text-pink-900'} px-2 py-0.5 rounded-md">👧 Girls OUT: ${oG} (₹${oGD})</button><button onclick="setTab('expired',false)" class="bg-rose-600 hover:bg-rose-500 text-white px-2.5 py-0.5 rounded-md transition">⬅️ Back (${eB+eG})</button></div><span class="text-amber-300 bg-slate-900 px-2.5 py-0.5 rounded border border-slate-600">💰 OUT Dues: ₹${oBD+oGD}</span>`;
                     }
                 } else expBar.className = "hidden";
@@ -1835,8 +1869,8 @@
             document.getElementById('loadMoreWrap').classList.toggle('hidden', filtered.length <= displayLimit);
             container.className = visible.length === 1 ? "grid grid-cols-1 max-w-3xl mx-auto gap-3.5" : "grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-stretch";
 
-            visible.forEach(({ item: s, originalIdx }, serialIdx) => {
-                const isAct = s.validUpto >= today, dLeft = getDaysRemaining(s.validUpto, today), expSoon = (dLeft >= 0 && dLeft <= 7);
+            const cardsHtml = visible.map(({ item: s }, serialIdx) => {
+                const uid = s.uniId, isAct = s.validUpto >= today, dLeft = getDaysRemaining(s.validUpto, today), expSoon = (dLeft >= 0 && dLeft <= 7);
                 const dueAmt = parseFloat(s.remainingDue) || 0, expInfo = !isAct ? getExpiredDailyDuesInfo(s, today) : null;
                 const outDue = (s.outDueAmount !== undefined && s.outDueAmount !== null) ? parseFloat(s.outDueAmount) : (expInfo ? expInfo.totalEstimatedDue : dueAmt);
                 const thumb = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
@@ -1845,73 +1879,74 @@
                 const isFullyClear = (dueAmt <= 0 && isAct);
                 const showRedStrip = !s.isOut && (rawQuery || currentTab !== 'all') && (!isFullyClear || (s.promiseDate && s.promiseDate.trim() !== '')) && (dueAmt > 0 || (s.promiseDate && s.promiseDate.trim() !== '') || totRem > 0 || !isAct);
 
-                const card = document.createElement('div');
-                card.className = `bg-white p-3.5 rounded-2xl shadow-sm hover:shadow-md transition border-l-4 ${s.isOut ? 'border-slate-800 bg-slate-50/70' : (isAct ? (expSoon ? 'border-amber-500' : 'border-emerald-600') : 'border-rose-600')} flex flex-col justify-between`;
-                card.innerHTML = `
-                    <div class="flex items-start gap-3">
-                        <div class="relative flex-shrink-0">
-                            <img src="${thumb}" loading="lazy" decoding="async" onclick="zoomStudentPhotoByIdx(${originalIdx})" class="w-16 h-16 rounded-xl face-focus-thumb shadow-md bg-slate-100 cursor-pointer">
-                            <span class="absolute -top-1.5 -left-1.5 bg-slate-800 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded shadow">${serialIdx + 1}</span>
-                        </div>
-                        <div class="flex-grow min-w-0">
-                            <div class="flex items-start justify-between gap-2">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="theme-maroon-solid text-white text-xs px-2.5 py-0.5 rounded-md font-extrabold">ID: ${s.uniId}</span>
-                                    <h3 onclick="openProfileModal(${originalIdx})" class="font-extrabold official-name-color text-sm sm:text-base cursor-pointer hover:underline">${toTitleCaseWords(s.fullName)}</h3>
-                                    ${s.isOut ? `<span class="bg-slate-800 text-yellow-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚪 OUT</span>` : ''}
-                                    ${!s.isOut && expSoon ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">⏳ ${dLeft === 0 ? 'Today' : dLeft + 'd left'}</span>` : ''}
+                return `
+                    <div class="bg-white p-3.5 rounded-2xl shadow-sm hover:shadow-md transition border-l-4 ${s.isOut ? 'border-slate-800 bg-slate-50/70' : (isAct ? (expSoon ? 'border-amber-500' : 'border-emerald-600') : 'border-rose-600')} flex flex-col justify-between">
+                        <div class="flex items-start gap-3">
+                            <div class="relative flex-shrink-0">
+                                <img src="${thumb}" loading="lazy" decoding="async" onclick="zoomStudentPhotoById(${uid})" class="w-16 h-16 rounded-xl face-focus-thumb shadow-md bg-slate-100 cursor-pointer">
+                                <span class="absolute -top-1.5 -left-1.5 bg-slate-800 text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded shadow">${serialIdx + 1}</span>
+                            </div>
+                            <div class="flex-grow min-w-0">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <span class="theme-maroon-solid text-white text-xs px-2.5 py-0.5 rounded-md font-extrabold">ID: ${uid}</span>
+                                        <h3 onclick="openProfileById(${uid})" class="font-extrabold official-name-color text-sm sm:text-base cursor-pointer hover:underline">${toTitleCaseWords(s.fullName)}</h3>
+                                        ${s.isOut ? `<span class="bg-slate-800 text-yellow-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚪 OUT</span>` : ''}
+                                        ${!s.isOut && expSoon ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">⏳ ${dLeft === 0 ? 'Today' : dLeft + 'd left'}</span>` : ''}
+                                    </div>
+                                    <div class="flex items-center gap-1.5 flex-shrink-0">
+                                        ${s.isOut ? `<button onclick="toggleStudentOutById(${uid},false)" class="bg-emerald-600 text-white px-2.5 py-1 rounded-lg text-xs font-extrabold shadow-sm">✅ IN</button>` : (currentTab === 'expired' && !isAct ? `<button onclick="toggleStudentOutById(${uid},true)" class="bg-slate-100 text-slate-600 border border-slate-300 px-2 py-1 rounded-lg text-[11px] font-bold">🚫 OUT</button>` : '')}
+                                        <button onclick="toggleCardMenu(${uid})" class="bg-slate-100 hover:bg-slate-200 text-slate-800 px-2.5 py-1 rounded-lg text-xs font-extrabold border">⚙️ Options</button>
+                                    </div>
                                 </div>
-                                <div class="flex items-center gap-1.5 flex-shrink-0">
-                                    ${s.isOut ? `<button onclick="toggleStudentOutStatus(${originalIdx},false)" class="bg-emerald-600 text-white px-2.5 py-1 rounded-lg text-xs font-extrabold shadow-sm">✅ IN</button>` : (currentTab === 'expired' && !isAct ? `<button onclick="toggleStudentOutStatus(${originalIdx},true)" class="bg-slate-100 text-slate-600 border border-slate-300 px-2 py-1 rounded-lg text-[11px] font-bold">🚫 OUT</button>` : '')}
-                                    <button onclick="toggleCardMenu(${originalIdx})" class="bg-slate-100 hover:bg-slate-200 text-slate-800 px-2.5 py-1 rounded-lg text-xs font-extrabold border">⚙️ Options</button>
+                                <p class="text-xs text-slate-700 font-semibold mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span>📞 <a href="tel:${s.mobile}" class="text-blue-700 font-extrabold no-underline hover:underline">${s.mobile}</a></span>
+                                    ${s.guardianMobile ? `<span class="text-slate-300">|</span><span>🏠 <a href="tel:${s.guardianMobile}" class="text-indigo-700 font-extrabold no-underline hover:underline">${s.guardianMobile}</a></span>` : ''}
+                                    <span class="text-slate-300">|</span><span>📍 ${toTitleCaseWords(s.address || 'Patna')}</span>
+                                </p>
+                                <div class="flex flex-wrap items-center gap-2 text-[11px] mt-1.5 font-bold">
+                                    <span class="text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">⏱️ ${cleanShiftName(s.shiftPlan)}</span>
+                                    <span class="bg-slate-50 px-2 py-0.5 rounded border border-slate-200">💺 ${formatResDualColorHtml(s)}</span>
                                 </div>
+                                <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] mt-2 pt-1.5 border-t border-slate-200">
+                                    <span class="text-slate-800 font-extrabold">▶️ <b class="text-blue-800">${formatDisplayDate(s.cycleStartDate || s.admissionDate)}</b> ➔ <b class="${isAct ? 'text-emerald-700' : 'text-red-700 underline'}">${formatDisplayDate(s.validUpto)}</b></span>
+                                    ${s.isOut ? `<span class="bg-slate-800 text-amber-300 px-2.5 py-1 rounded-lg font-extrabold">🚪 OUT Due: ₹${outDue}</span>`
+                                        : (!isAct ? `<span class="bg-red-600 text-white border border-red-800 px-2.5 py-1 rounded-lg text-xs font-extrabold">⏳ ${expInfo.expiredDays}d Exp | Due: ₹${expInfo.totalEstimatedDue}</span>`
+                                        : (dueAmt > 0 ? `<span class="bg-red-600 text-white px-2.5 py-1 rounded-lg text-xs font-extrabold">⚠️ Due: ₹${dueAmt}</span>` : `<span class="bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-extrabold">✅ Paid</span>`))}
+                                </div>
+                                ${showRedStrip ? `
+                                    <div class="mt-1.5 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1 text-[11px] flex flex-wrap items-center justify-between gap-1">
+                                        <span class="font-extrabold text-red-800">
+                                            📅 Promise: ${s.promiseDate ? formatDisplayDate(s.promiseDate) : 'Not Set'}
+                                            ${lastFail ? `<span class="line-through text-slate-400 ml-1">(${formatDisplayDate(lastFail)})</span> <span class="bg-red-600 text-white px-1.5 py-0.2 rounded text-[10px] ml-1">❌ ${failList.length} Fails</span>` : ''}
+                                        </span>
+                                        ${totRem > 0 ? `<span class="text-[10px] font-extrabold text-indigo-900 bg-white px-2 py-0.5 rounded border">🔔 Sent: ${totRem} (WA:${rem.wa||0}|SMS:${rem.sms||0})</span>` : ''}
+                                    </div>` : ''}
                             </div>
-                            <p class="text-xs text-slate-700 font-semibold mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span>📞 <a href="tel:${s.mobile}" class="text-blue-700 font-extrabold no-underline hover:underline">${s.mobile}</a></span>
-                                ${s.guardianMobile ? `<span class="text-slate-300">|</span><span>🏠 <a href="tel:${s.guardianMobile}" class="text-indigo-700 font-extrabold no-underline hover:underline">${s.guardianMobile}</a></span>` : ''}
-                                <span class="text-slate-300">|</span><span>📍 ${toTitleCaseWords(s.address || 'Patna')}</span>
-                            </p>
-                            <div class="flex flex-wrap items-center gap-2 text-[11px] mt-1.5 font-bold">
-                                <span class="text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">⏱️ ${cleanShiftName(s.shiftPlan)}</span>
-                                <span class="bg-slate-50 px-2 py-0.5 rounded border border-slate-200">💺 ${formatResDualColorHtml(s)}</span>
-                            </div>
-                            <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] mt-2 pt-1.5 border-t border-slate-200">
-                                <span class="text-slate-800 font-extrabold">▶️ <b class="text-blue-800">${formatDisplayDate(s.cycleStartDate || s.admissionDate)}</b> ➔ <b class="${isAct ? 'text-emerald-700' : 'text-red-700 underline'}">${formatDisplayDate(s.validUpto)}</b></span>
-                                ${s.isOut ? `<span class="bg-slate-800 text-amber-300 px-2.5 py-1 rounded-lg font-extrabold">🚪 OUT Due: ₹${outDue}</span>`
-                                    : (!isAct ? `<span class="bg-red-600 text-white border border-red-800 px-2.5 py-1 rounded-lg text-xs font-extrabold">⏳ ${expInfo.expiredDays}d Exp | Due: ₹${expInfo.totalEstimatedDue}</span>`
-                                    : (dueAmt > 0 ? `<span class="bg-red-600 text-white px-2.5 py-1 rounded-lg text-xs font-extrabold">⚠️ Due: ₹${dueAmt}</span>` : `<span class="bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-extrabold">✅ Paid</span>`))}
-                            </div>
-                            ${showRedStrip ? `
-                                <div class="mt-1.5 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1 text-[11px] flex flex-wrap items-center justify-between gap-1">
-                                    <span class="font-extrabold text-red-800">
-                                        📅 Promise: ${s.promiseDate ? formatDisplayDate(s.promiseDate) : 'Not Set'}
-                                        ${lastFail ? `<span class="line-through text-slate-400 ml-1">(${formatDisplayDate(lastFail)})</span> <span class="bg-red-600 text-white px-1.5 py-0.2 rounded text-[10px] ml-1">❌ ${failList.length} Fails</span>` : ''}
-                                    </span>
-                                    ${totRem > 0 ? `<span class="text-[10px] font-extrabold text-indigo-900 bg-white px-2 py-0.5 rounded border">🔔 Sent: ${totRem} (WA:${rem.wa||0}|SMS:${rem.sms||0})</span>` : ''}
-                                </div>` : ''}
                         </div>
-                    </div>
-                    <div id="cardMenu-${originalIdx}" class="hidden mt-3 pt-2.5 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-xl fade-in">
-                        <button onclick="openIdCardModal(${originalIdx})" class="w-full theme-maroon text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🪪 ID Card</button>
-                        <button onclick="openProfileModal(${originalIdx})" class="w-full bg-purple-700 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">👤 Profile</button>
-                        <button onclick="openRenewModal(${originalIdx})" class="w-full bg-blue-600 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🔄 Renew</button>
-                        <button onclick="openLatestInvoice(${originalIdx})" class="w-full bg-teal-700 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🧾 Bill</button>
-                        <button onclick="openPromiseUpdatePrompt(${originalIdx})" class="w-full bg-rose-600 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">📅 Promise</button>
-                        <button onclick="openReminderModal(${originalIdx})" class="w-full bg-emerald-600 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🔔 Remind</button>
-                        <button onclick="editStudentRecord(${originalIdx})" class="w-full bg-amber-500 text-black py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">✏️ Edit</button>
-                        <button onclick="deleteStudentRecord(${originalIdx})" class="w-full bg-slate-200 hover:bg-red-600 text-red-700 hover:text-white py-2 px-2 rounded-lg text-xs font-extrabold border border-red-200">🗑️ Delete</button>
+                        <div id="cardMenu-${uid}" class="hidden mt-3 pt-2.5 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-xl">
+                            <button onclick="openIdCardById(${uid})" class="w-full theme-maroon text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🪪 ID Card</button>
+                            <button onclick="openProfileById(${uid})" class="w-full bg-purple-700 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">👤 Profile</button>
+                            <button onclick="openRenewById(${uid})" class="w-full bg-blue-600 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🔄 Renew</button>
+                            <button onclick="openLatestInvoiceById(${uid})" class="w-full bg-teal-700 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🧾 Bill</button>
+                            <button onclick="openPromiseUpdateById(${uid})" class="w-full bg-rose-600 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">📅 Promise</button>
+                            <button onclick="openReminderById(${uid})" class="w-full bg-emerald-600 text-white py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">🔔 Remind</button>
+                            <button onclick="editStudentById(${uid})" class="w-full bg-amber-500 text-black py-2 px-2 rounded-lg text-xs font-extrabold shadow-sm">✏️ Edit</button>
+                            <button onclick="deleteStudentById(${uid})" class="w-full bg-slate-200 hover:bg-red-600 text-red-700 hover:text-white py-2 px-2 rounded-lg text-xs font-extrabold border border-red-200">🗑️ Delete</button>
+                        </div>
                     </div>`;
-                container.appendChild(card);
-            });
+            }).join('');
+            container.innerHTML = cardsHtml;
         }
 
-        function toggleCardMenu(idx) {
-            const t = document.getElementById(`cardMenu-${idx}`); if (!t) return;
+        function toggleCardMenu(uid) {
+            const t = document.getElementById(`cardMenu-${uid}`); if (!t) return;
             const open = t.classList.contains('hidden');
             document.querySelectorAll('[id^="cardMenu-"]:not(.hidden)').forEach(el => el.classList.add('hidden'));
-            if (open) { t.classList.remove('hidden'); setTimeout(() => t.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60); }
+            if (open) { t.classList.remove('hidden'); setTimeout(() => t.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50); }
         }
-        function toggleStudentOutStatus(index, makeOut) {
+        function toggleStudentOutById(uid, makeOut) {
+            const index = getStudentIdxById(uid); if (index === -1) return;
             const s = students[index], today = new Date().toISOString().split('T')[0];
             if (makeOut) {
                 const due = getExpiredDailyDuesInfo(s, today).totalEstimatedDue;
@@ -1921,14 +1956,21 @@
                 if (!confirm(`✅ Bring "${s.fullName} (ID: ${s.uniId})" back to Active List?`)) return;
                 s.isOut = false; s.reInDate = today; delete s.outDueAmount;
             }
-            syncAndSaveData(); renderStudentList();
+            syncAndSaveData(false); renderStudentList();
         }
-        function deleteStudentRecord(index) {
+        function deleteStudentById(uid) {
+            const index = getStudentIdxById(uid); if (index === -1) return;
             const s = students[index];
             if (!confirm(`⚠️ Step 1/3: Delete "${s.fullName} (ID: ${s.uniId})"?`) || !confirm(`🛑 Step 2/3: All history will be permanently deleted. Confirm?`)) return;
             const p = prompt(`🔐 Step 3/3: Type Student ID (${s.uniId}) to confirm delete:`);
-            if (p !== null && String(p).trim() === String(s.uniId)) { students.splice(index, 1); syncAndSaveData(); renderStudentList(); alert(`✅ ID: ${s.uniId} deleted.`); }
-            else if (p !== null) alert("❌ ID mismatch! Record safe.");
+            if (p !== null && String(p).trim() === String(s.uniId)) {
+                delete studentDocsCache[String(s.uniId)]; saveDocsCacheToIDB();
+                if (firebaseDbUrl) {
+                    const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+                    fetch(`${base}student_docs/${s.uniId}.json`, { method: 'DELETE' }).catch(() => {});
+                }
+                students.splice(index, 1); syncAndSaveData(false); renderStudentList(); alert(`✅ ID: ${s.uniId} deleted.`);
+            } else if (p !== null) alert("❌ ID mismatch! Record safe.");
         }
 
         // ================= 6. ENGLISH DUES TRACKER (TODAY-FIRST DESCENDING, SEARCH, 3+ FAILS, TOP BTN) =================
@@ -1979,8 +2021,13 @@
 
         function filterPromiseList(t) { currentPromiseFilter = t; renderDuesTrackerBody(); }
         function onDuesSearchInput(v) {
-            duesSearchQuery = (v || '').trim(); renderDuesTrackerBody();
-            const inp = document.getElementById('duesTrackerSearchInp'); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+            duesSearchQuery = (v || '').trim();
+            clearTimeout(_duesSearchTimer);
+            _duesSearchTimer = setTimeout(() => {
+                renderDuesTrackerBody();
+                const inp = document.getElementById('duesTrackerSearchInp');
+                if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+            }, 160);
         }
         function copyDuesSummaryToClipboard() {
             const today = new Date().toISOString().split('T')[0];
@@ -2025,14 +2072,14 @@
             if (!statsBox || !listBox) return;
             const today = new Date().toISOString().split('T')[0];
 
-            const allDue = students.map((s, idx) => {
+            const allDue = students.map(s => {
                 const expInf = (!s.isOut && s.validUpto && s.validUpto < today) ? getExpiredDailyDuesInfo(s, today) : null;
                 const due = s.isOut ? ((s.outDueAmount !== undefined && s.outDueAmount !== null) ? parseFloat(s.outDueAmount) : (parseFloat(s.remainingDue) || 0)) : Math.max(parseFloat(s.remainingDue) || 0, expInf ? expInf.totalEstimatedDue : 0);
                 const expDays = expInf ? expInf.expiredDays : 0;
                 const fails = (s.promiseHistory || []).length;
                 const rate = (s.shiftPlan || '').includes('800') ? 800 : ((s.shiftPlan || '').includes('500') ? 500 : ((s.shiftPlan || '').includes('400') ? 400 : 300));
                 const is3MOut = s.isOut || (due >= rate * 3);
-                return { s, idx, due, expDays, fails, is3MOut };
+                return { s, due, expDays, fails, is3MOut };
             }).filter(x => x.due > 0 || (x.s.promiseDate && x.s.promiseDate.trim() !== ''));
 
             let bC = 0, bD = 0, gC = 0, gD = 0, fail3C = 0, out3MC = 0, d30 = 0, d60 = 0, d90 = 0;
@@ -2069,32 +2116,31 @@
                 return true;
             });
 
-            // Sort Rule: 1. Today's promiseDate first -> 2. Past promiseDates descending (5, 4, 3...) -> 3. Future promiseDates ascending -> 4. No promiseDate (highest due first)
             list.sort((a, b) => {
                 const pa = (a.s.promiseDate || '').trim(), pb = (b.s.promiseDate || '').trim();
                 const rank = p => !p ? 4 : (p === today ? 1 : (p < today ? 2 : 3));
                 const ra = rank(pa), rb = rank(pb);
                 if (ra !== rb) return ra - rb;
-                if (ra === 2) return pb.localeCompare(pa); // Descending past dates (5th, 4th, 3rd...)
-                if (ra === 3) return pa.localeCompare(pb); // Nearest upcoming date
+                if (ra === 2) return pb.localeCompare(pa);
+                if (ra === 3) return pa.localeCompare(pb);
                 return b.due - a.due;
             });
 
-            listBox.innerHTML = !list.length ? `<div class="bg-white p-8 rounded-xl text-center text-emerald-700 font-extrabold">🎉 No pending dues in this filter!</div>` : list.map(({ s, idx, due, expDays, fails, is3MOut }, sn) => {
-                const av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
+            listBox.innerHTML = !list.length ? `<div class="bg-white p-8 rounded-xl text-center text-emerald-700 font-extrabold">🎉 No pending dues in this filter!</div>` : list.map(({ s, due, expDays, fails }, sn) => {
+                const uid = s.uniId, av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
                 const isTodayP = s.promiseDate === today, isOverdueP = s.promiseDate && s.promiseDate < today;
                 const ageTag = expDays > 60 ? `<span class="bg-red-700 text-white px-1.5 py-0.2 rounded text-[9.5px]">${expDays}d Overdue</span>` : (expDays > 0 ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.2 rounded text-[9.5px]">${expDays}d Exp</span>` : '');
                 return `
                     <div class="bg-white rounded-xl border-2 ${isTodayP ? 'border-emerald-600' : (isOverdueP ? 'border-red-400' : 'border-slate-200')} shadow-sm p-3 flex flex-col sm:flex-row justify-between gap-2.5">
                         <div class="flex items-start gap-2.5 min-w-0">
                             <div class="relative shrink-0">
-                                <img src="${av}" onclick="zoomStudentPhotoByIdx(${idx})" class="w-14 h-14 rounded-xl face-focus-thumb shadow cursor-pointer">
+                                <img src="${av}" loading="lazy" onclick="zoomStudentPhotoById(${uid})" class="w-14 h-14 rounded-xl face-focus-thumb shadow cursor-pointer">
                                 <span class="absolute -top-1.5 -left-1.5 bg-slate-800 text-white text-[9.5px] font-extrabold px-1.5 rounded">${sn + 1}</span>
                             </div>
                             <div class="min-w-0 text-xs">
                                 <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="theme-maroon-solid text-white text-[10.5px] px-2 py-0.5 rounded font-extrabold">ID: ${s.uniId}</span>
-                                    <b onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openProfileModal(${idx});" class="official-name-color uppercase font-extrabold cursor-pointer hover:underline">${s.fullName}</b>
+                                    <span class="theme-maroon-solid text-white text-[10.5px] px-2 py-0.5 rounded font-extrabold">ID: ${uid}</span>
+                                    <b onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openProfileById(${uid});" class="official-name-color uppercase font-extrabold cursor-pointer hover:underline">${s.fullName}</b>
                                     ${s.isOut ? `<span class="bg-slate-800 text-yellow-300 text-[9.5px] px-1.5 py-0.2 rounded font-extrabold">OUT</span>` : ''}
                                     ${ageTag}
                                 </div>
@@ -2108,19 +2154,20 @@
                             </div>
                         </div>
                         <div class="flex sm:flex-col justify-end gap-1.5 shrink-0 text-[10.5px] font-extrabold">
-                            <button onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openPromiseUpdatePrompt(${idx});" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg shadow">💰 Collect / Date</button>
-                            <button onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openReminderModal(${idx});" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg shadow">🔔 Remind</button>
-                            ${!s.isOut ? `<button onclick="markStudentOut(${idx})" class="bg-slate-200 hover:bg-rose-600 text-rose-800 hover:text-white px-3 py-1 rounded-lg">🚫 OUT</button>` : ''}
+                            <button onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openPromiseUpdateById(${uid});" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg shadow">💰 Collect / Date</button>
+                            <button onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openReminderById(${uid});" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg shadow">🔔 Remind</button>
+                            ${!s.isOut ? `<button onclick="markStudentOutById(${uid})" class="bg-slate-200 hover:bg-rose-600 text-rose-800 hover:text-white px-3 py-1 rounded-lg">🚫 OUT</button>` : ''}
                         </div>
                     </div>`;
             }).join('');
         }
 
-        function markStudentOut(idx) {
+        function markStudentOutById(uid) {
+            const idx = getStudentIdxById(uid); if (idx === -1) return;
             const s = students[idx], t = new Date().toISOString().split('T')[0];
             if (confirm(`Mark "${s.fullName} (ID: ${s.uniId})" as OUT? Seat/Locker will be released.`)) {
                 Object.assign(s, { isOut: true, outDate: t, outDueAmount: getExpiredDailyDuesInfo(s, t).totalEstimatedDue, seatNo: "", chairNo: "", lockerNo: "", keyNo: "" });
-                syncAndSaveData(); renderStudentList(); renderDuesTrackerBody();
+                syncAndSaveData(false); renderStudentList(); renderDuesTrackerBody();
             }
         }
 
@@ -2131,8 +2178,9 @@
             document.body.appendChild(d);
             attachSplitPaymentUi('cpPayMode', 'cpSplitBox', 'cpCashAmt', 'cpOnlineAmt', 'cpPaidAmt', null);
         }
-        function openPromiseUpdatePrompt(index) {
-            ensureCustomPromiseModal(); _promisePopupIdx = index;
+        function openPromiseUpdateById(uid) {
+            const index = getStudentIdxById(uid); if (index === -1) return;
+            ensureCustomPromiseModal(); _promisePopupUid = uid;
             const s = students[index], t = new Date().toISOString().split('T')[0];
             const due = Math.max(parseFloat(s.remainingDue) || 0, getExpiredDailyDuesInfo(s, t).totalEstimatedDue || 0);
             document.getElementById('cpStudentInfo').innerHTML = `<div class="text-red-900 font-extrabold">ID: ${s.uniId} — ${s.fullName}</div><div class="mt-1">Total Due: <span class="text-red-600 text-sm font-black">₹${due}</span> | Promise Fails: <b>${(s.promiseHistory||[]).length}</b></div>`;
@@ -2143,8 +2191,9 @@
             document.getElementById('customPromiseModal').classList.remove('hidden');
         }
         function submitCustomPromiseModal() {
-            const s = students[_promisePopupIdx]; if (!s) return;
-            const t = new Date().toISOString().split('T')[0], due = Math.max(parseFloat(s.remainingDue) || 0, getExpiredDailyDuesInfo(s, t).totalEstimatedDue || 0);
+            const index = getStudentIdxById(_promisePopupUid); if (index === -1) return;
+            const s = students[index], t = new Date().toISOString().split('T')[0];
+            const due = Math.max(parseFloat(s.remainingDue) || 0, getExpiredDailyDuesInfo(s, t).totalEstimatedDue || 0);
             const rawP = parseFloat(document.getElementById('cpPaidAmt').value) || 0;
             const sp = readSplitPaymentFromUi('cpPayMode', 'cpCashAmt', 'cpOnlineAmt', rawP);
             const paid = sp.paid, bDate = document.getElementById('cpBillDate').value || t, newP = document.getElementById('cpNewPromiseDate').value || '';
@@ -2160,7 +2209,7 @@
                 s.promiseDate = newP;
             }
             document.getElementById('customPromiseModal').classList.add('hidden');
-            syncAndSaveData(); renderStudentList();
+            syncAndSaveData(false); renderStudentList();
             alert(paid > 0 ? `✅ ₹${paid} collected! Remaining Due: ₹${s.remainingDue}` : "✅ Promise Date updated!");
         }
 
@@ -2172,9 +2221,9 @@
             const lmD = new Date(now.getFullYear(), now.getMonth() - 1, 1), lm = `${lmD.getFullYear()}-${String(lmD.getMonth() + 1).padStart(2, '0')}`;
             document.getElementById('colBreakdownHeading').innerText = { today: `💵 Today's Collection (${formatDisplayDate(todayStr)})`, thisMonth: `📅 Collection (${getShortMonthNameOnly(now.getMonth())} ${now.getFullYear()})`, lastMonth: `⏮️ Collection (${getShortMonthNameOnly(lmD.getMonth())} ${lmD.getFullYear()})`, thisYear: `🏦 Annual Collection (FY & Month-Wise)` }[periodType] || "💵 Collection List";
             _colModalRows = [];
-            students.forEach((s, sIdx) => (s.paymentHistory || []).forEach((p, pIdx) => {
+            students.forEach(s => (s.paymentHistory || []).forEach((p, pIdx) => {
                 const d = p.date || '', amt = parseFloat(p.amount) || 0; if (amt <= 0) return;
-                if (periodType === 'thisYear' || (periodType === 'today' && d === todayStr) || (periodType === 'thisMonth' && d.startsWith(tm)) || (periodType === 'lastMonth' && d.startsWith(lm))) _colModalRows.push({ s, sIdx, p, pIdx, amt });
+                if (periodType === 'thisYear' || (periodType === 'today' && d === todayStr) || (periodType === 'thisMonth' && d.startsWith(tm)) || (periodType === 'lastMonth' && d.startsWith(lm))) _colModalRows.push({ s, uid: s.uniId, p, pIdx, amt });
             }));
             _colModalRows.sort((a, b) => (b.p.date || '').localeCompare(a.p.date || ''));
             renderFilteredCollectionBreakdown();
@@ -2209,16 +2258,17 @@
                 sb.innerHTML = `${fyHtml}<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2"><button type="button" onclick="setColModalMode('All');setColModalGender('All');" class="${(_colModalMode==='All'&&_colModalGender==='All')?'bg-blue-700 text-white':'bg-blue-50 text-blue-900 border border-blue-200'} p-2 rounded-xl text-left">👥 All (${baseRows.length})<br><span class="text-sm">₹${cS+oS}</span></button><button type="button" onclick="setColModalGender('Male')" class="${_colModalGender==='Male'?'bg-sky-700 text-white':'bg-sky-50 text-sky-900 border border-sky-200'} p-2 rounded-xl text-left">👦 Boys (${bC})<br><span class="text-sm">₹${bS}</span></button><button type="button" onclick="setColModalGender('Female')" class="${_colModalGender==='Female'?'bg-pink-700 text-white':'bg-pink-50 text-pink-900 border border-pink-200'} p-2 rounded-xl text-left">👧 Girls (${gC})<br><span class="text-sm">₹${gS}</span></button><button type="button" onclick="setColModalMode('Cash')" class="${_colModalMode==='Cash'?'bg-amber-600 text-white':'bg-slate-100 text-slate-900 border'} p-2 rounded-xl text-left">💵 Cash<br><span class="text-sm">₹${cS}</span></button><button type="button" onclick="setColModalMode('Online')" class="${_colModalMode==='Online'?'bg-indigo-700 text-white':'bg-indigo-50 text-indigo-800 border border-indigo-200'} p-2 rounded-xl text-left">📱 Online<br><span class="text-sm">₹${oS}</span></button><div class="bg-emerald-50 p-2 rounded-xl border border-emerald-200 text-emerald-800 text-left">🏦 Shown (${shown.length})<br><span class="text-sm">₹${sTot}</span></div></div><input type="text" id="colModalSearchInp" value="${_colModalSearch.replace(/"/g,'&quot;')}" oninput="onColModalSearch(this.value)" placeholder="🔍 Search ID, Name, Mobile, Amount or Date..." class="w-full border border-slate-300 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-50">`;
             }
             const tb = document.getElementById('colBreakdownTableBody');
-            tb.innerHTML = !shown.length ? `<tr><td colspan="9" class="p-6 text-center text-slate-500 font-bold">📭 No payments found.</td></tr>` : shown.map((r, i) => `<tr class="border-b hover:bg-slate-50"><td class="p-2.5 font-bold">${i+1}</td><td class="p-2.5 font-extrabold text-red-900">ID: ${r.s.uniId}</td><td class="p-2.5 font-bold official-name-color">${r.s.fullName}</td><td class="p-2.5 font-bold"><a href="tel:${r.s.mobile}" class="text-blue-700 hover:underline">📞 ${r.s.mobile}</a></td><td class="p-2.5 font-bold text-purple-900">${formatDisplayDate(r.p.date)}</td><td class="p-2.5 text-slate-600">${r.p.type||'Fee'}</td><td class="p-2.5 font-semibold">${r.p.mode||'Cash'}</td><td class="p-2.5 text-right font-extrabold text-emerald-700 bg-emerald-50">₹${r.amt}</td><td class="p-2.5 text-center whitespace-nowrap"><button onclick="showInvoiceDetails(${r.sIdx},${r.pIdx})" class="bg-teal-700 text-white px-2 py-1 rounded text-[10px] font-extrabold">🧾 Bill</button><button onclick="editCollectionPaymentRecord(${r.sIdx},${r.pIdx})" class="bg-amber-400 text-black px-2 py-1 rounded text-[10px] font-extrabold ml-1">✏️ Edit</button></td></tr>`).join('');
+            tb.innerHTML = !shown.length ? `<tr><td colspan="9" class="p-6 text-center text-slate-500 font-bold">📭 No payments found.</td></tr>` : shown.map((r, i) => `<tr class="border-b hover:bg-slate-50"><td class="p-2.5 font-bold">${i+1}</td><td class="p-2.5 font-extrabold text-red-900">ID: ${r.uid}</td><td class="p-2.5 font-bold official-name-color">${r.s.fullName}</td><td class="p-2.5 font-bold"><a href="tel:${r.s.mobile}" class="text-blue-700 hover:underline">📞 ${r.s.mobile}</a></td><td class="p-2.5 font-bold text-purple-900">${formatDisplayDate(r.p.date)}</td><td class="p-2.5 text-slate-600">${r.p.type||'Fee'}</td><td class="p-2.5 font-semibold">${r.p.mode||'Cash'}</td><td class="p-2.5 text-right font-extrabold text-emerald-700 bg-emerald-50">₹${r.amt}</td><td class="p-2.5 text-center whitespace-nowrap"><button onclick="showInvoiceById(${r.uid},${r.pIdx})" class="bg-teal-700 text-white px-2 py-1 rounded text-[10px] font-extrabold">🧾 Bill</button><button onclick="editCollectionPaymentRecord(${r.uid},${r.pIdx})" class="bg-amber-400 text-black px-2 py-1 rounded text-[10px] font-extrabold ml-1">✏️ Edit</button></td></tr>`).join('');
         }
-        function editCollectionPaymentRecord(sIdx, pIdx) {
-            const s = students[sIdx], p = s && s.paymentHistory && s.paymentHistory[pIdx]; if (!p) return;
+        function editCollectionPaymentRecord(uid, pIdx) {
+            const sIdx = getStudentIdxById(uid); if (sIdx === -1) return;
+            const s = students[sIdx], p = s.paymentHistory && s.paymentHistory[pIdx]; if (!p) return;
             const nd = prompt(`📅 New Bill Date (YYYY-MM-DD):`, p.date || ''); if (!nd || !/^\d{4}-\d{2}-\d{2}$/.test(nd.trim())) return;
             const nc = parseFloat(prompt(`💵 Cash Amount (₹):`, getPaymentSplit(p).cash)); if (isNaN(nc) || nc < 0) return;
             const no = parseFloat(prompt(`📱 Online / UPI Amount (₹):`, getPaymentSplit(p).online)); if (isNaN(no) || no < 0) return;
             p.date = nd.trim(); p.cashAmt = nc; p.onlineAmt = no; p.amount = nc + no;
             p.mode = (nc > 0 && no > 0) ? `Split (Cash: ₹${nc} + Online: ₹${no})` : (nc > 0 ? 'Cash' : 'Online / UPI');
-            syncStudentPaymentToPersonalIncome(s, p); syncAndSaveData(); renderStudentList(); openCollectionBreakdownModal(lastBreakdownPeriod);
+            syncStudentPaymentToPersonalIncome(s, p); syncAndSaveData(false); renderStudentList(); openCollectionBreakdownModal(lastBreakdownPeriod);
             alert("✅ Payment, Bill & Personal Income updated!");
         }
 
@@ -2259,8 +2309,9 @@
         }
 
         // ================= 8. ID CARD, RENEWAL, PROFILE & GST INVOICE =================
-        function openIdCardModal(index) {
-            _activeIdCardStudentIdx = index; const s = students[index], today = new Date().toISOString().split('T')[0];
+        function openIdCardById(uid) {
+            const index = getStudentIdxById(uid); if (index === -1) return;
+            _activeIdCardUid = uid; const s = students[index], today = new Date().toISOString().split('T')[0];
             if (libraryLogo) { document.getElementById('idCardLogoImg').src = libraryLogo; document.getElementById('idCardLogoImg').classList.remove('hidden'); document.getElementById('idCardLogoEmoji').classList.add('hidden'); }
             if (founderPhoto) { document.getElementById('idCardFounderImg').src = founderPhoto; document.getElementById('idCardFounderImg').classList.remove('hidden'); document.getElementById('idCardFounderEmoji').classList.add('hidden'); }
             document.getElementById('idCardPhoto').src = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
@@ -2275,7 +2326,7 @@
             const bar = document.getElementById('idCardBtnBar');
             if (bar && !document.getElementById('editIdCardTimeBtn')) {
                 const b = document.createElement('button'); b.id = 'editIdCardTimeBtn'; b.type = 'button'; b.className = 'bg-amber-400 hover:bg-amber-300 text-black px-4 py-2.5 rounded-xl text-xs font-extrabold shadow-lg'; b.innerText = '✏️ Edit Time';
-                b.onclick = () => { const st = students[_activeIdCardStudentIdx], nt = prompt(`⏱️ Enter custom timing:`, cleanShiftName(st.shiftPlan)); if (nt && nt.trim()) { st.shiftPlan = nt.trim(); document.getElementById('idCardShift').innerText = cleanShiftName(st.shiftPlan); syncAndSaveData(); renderStudentList(); } };
+                b.onclick = () => { const i = getStudentIdxById(_activeIdCardUid); if (i === -1) return; const st = students[i], nt = prompt(`⏱️ Enter custom timing:`, cleanShiftName(st.shiftPlan)); if (nt && nt.trim()) { st.shiftPlan = nt.trim(); document.getElementById('idCardShift').innerText = cleanShiftName(st.shiftPlan); syncAndSaveData(false); renderStudentList(); } };
                 bar.insertBefore(b, bar.lastElementChild);
             }
             document.getElementById('idCardModal').setAttribute('data-student-id', s.uniId); bar.classList.remove('hidden'); document.getElementById('idCardModal').classList.remove('hidden');
@@ -2297,7 +2348,8 @@
 
         function onRenewLockerChanged() { document.getElementById('renewLockerMonthCheck').checked = (cleanResNum(document.getElementById('renewLockerNo').value) !== ""); recalcRenewalBill(); }
         function onRenewLockerCheckToggled() { if (!document.getElementById('renewLockerMonthCheck').checked) document.getElementById('renewLockerSecCheck').checked = false; recalcRenewalBill(); }
-        function openRenewModal(index) {
+        function openRenewById(uid) {
+            const index = getStudentIdxById(uid); if (index === -1) return;
             const s = students[index], today = new Date().toISOString().split('T')[0];
             if (!document.getElementById('renewBonusWrap')) {
                 const gr = document.getElementById('renewNewValid').closest('.grid'), w = document.createElement('div');
@@ -2305,7 +2357,7 @@
                 w.innerHTML = `<span class="font-extrabold text-emerald-900">🎁 6+ Months Bonus Days:</span><select id="renewBonusDays" onchange="recalcRenewalDates()" class="border border-emerald-400 bg-white rounded-lg px-2 py-1 font-extrabold text-emerald-900"><option value="0">0 Days</option><option value="10">+10 Days</option><option value="12">+12 Days</option></select>`;
                 gr.parentNode.insertBefore(w, gr.nextSibling);
             }
-            document.getElementById('renewStudentIdx').value = index;
+            document.getElementById('renewStudentIdx').value = uid;
             document.getElementById('renewStudentInfo').innerHTML = `<b>ID: ${s.uniId} — ${s.fullName}</b> | Previous Expiry: <span class="text-red-600">${formatDisplayDate(s.validUpto)}</span>`;
             const sd = document.getElementById('renewShiftSelect');
             for (let i = 0; i < sd.options.length; i++) if (cleanShiftName(sd.options[i].value) === cleanShiftName(s.shiftPlan)) { sd.selectedIndex = i; break; }
@@ -2338,11 +2390,17 @@
             const loc = document.getElementById('renewLockerMonthCheck').checked ? (LOCKER_MONTHLY_FEE * m) : 0;
             const sec = document.getElementById('renewLockerSecCheck').checked ? LOCKER_SECURITY_DEPOSIT : 0;
             const tot = document.getElementById('renewGstCheck').checked ? Math.round((sh + loc + sec) * 1.05) : (sh + loc + sec);
-            document.getElementById('renewBillAmt').value = document.getElementById('renewPaidAmt').value = tot; recalcRenewDue();
+            document.getElementById('renewBillAmt').value = document.getElementById('renewPaidAmt').value = tot;
+            if (document.getElementById('renewPayMode').value === 'Split (Cash + Online)') {
+                const o = parseFloat(document.getElementById('renOnlineAmt').value) || 0;
+                document.getElementById('renCashAmt').value = Math.max(0, tot - o);
+            }
+            recalcRenewDue();
         }
         function recalcRenewDue() { document.getElementById('renewDueAmt').value = Math.max(0, (parseFloat(document.getElementById('renewBillAmt').value) || 0) - (parseFloat(document.getElementById('renewPaidAmt').value) || 0)); }
         function confirmRenewalSubmit() {
-            const idx = document.getElementById('renewStudentIdx').value, s = students[idx];
+            const uid = document.getElementById('renewStudentIdx').value, idx = getStudentIdxById(uid); if (idx === -1) return;
+            const s = students[idx];
             const newShift = document.getElementById('renewShiftSelect').value, hasL = document.getElementById('renewLockerMonthCheck').checked;
             const startD = document.getElementById('renewStartDate').value, months = parseInt(document.getElementById('renewMonths').value, 10) || 1;
             const newValid = document.getElementById('renewNewValid').value || addExact28DayMonths(startD, months);
@@ -2359,13 +2417,14 @@
 
             const rp = { invNo: "BL-" + Date.now().toString().slice(-6), date: billD, startDate: startD, endDate: newValid, amount: paidAmt, cashAmt: sp.cashAmt, onlineAmt: sp.onlineAmt, totalBill: billAmt, admissionFee: 0, lockerRent: hasL ? LOCKER_MONTHLY_FEE * months : 0, lockerSecurity: document.getElementById('renewLockerSecCheck').checked ? LOCKER_SECURITY_DEPOSIT : 0, dueAfter: s.remainingDue, isGst: document.getElementById('renewGstCheck').checked, months, shiftAtTime: newShift, mode: sp.mode, period: `${formatDisplayDate(startD)} to ${formatDisplayDate(newValid)} (${months}M)`, type: `Renewal (${months}M)` };
             if (!s.paymentHistory) s.paymentHistory = []; s.paymentHistory.push(rp);
-            syncStudentPaymentToPersonalIncome(s, rp); syncAndSaveData(); closeRenewModal(); renderStudentList();
-            showInvoiceDetails(idx, s.paymentHistory.length - 1);
+            syncStudentPaymentToPersonalIncome(s, rp); syncAndSaveData(false); closeRenewModal(); renderStudentList();
+            showInvoiceById(uid, s.paymentHistory.length - 1);
         }
 
-        function openLatestInvoice(idx) { const s = students[idx]; if (!s.paymentHistory || !s.paymentHistory.length) { alert("No bill available."); return; } showInvoiceDetails(idx, s.paymentHistory.length - 1); }
-        function showInvoiceDetails(sIdx, pIdx) {
-            _activeInvStudentIdx = sIdx; _activeInvPayIdx = pIdx;
+        function openLatestInvoiceById(uid) { const idx = getStudentIdxById(uid); if (idx === -1) return; const s = students[idx]; if (!s.paymentHistory || !s.paymentHistory.length) { alert("No bill available."); return; } showInvoiceById(uid, s.paymentHistory.length - 1); }
+        function showInvoiceById(uid, pIdx) {
+            const sIdx = getStudentIdxById(uid); if (sIdx === -1) return;
+            _activeInvUid = uid; _activeInvPayIdx = pIdx;
             const s = students[sIdx], p = s.paymentHistory[pIdx], isGst = p.isGst, tot = parseFloat(p.totalBill || p.amount) || 0;
             const adm = parseFloat(p.admissionFee) || 0, loc = parseFloat(p.lockerRent) || 0, sec = parseFloat(p.lockerSecurity) || 0;
             const sub = isGst ? (tot / 1.05) : tot, base = Math.max(0, sub - adm - loc - sec).toFixed(2), gstH = isGst ? ((tot - sub) / 2).toFixed(2) : "0.00";
@@ -2418,7 +2477,8 @@
             } finally { document.body.removeChild(wrap); }
         }
         function editActiveInvoiceFromModal() {
-            const s = students[_activeInvStudentIdx], p = s && s.paymentHistory && s.paymentHistory[_activeInvPayIdx]; if (!p) return;
+            const sIdx = getStudentIdxById(_activeInvUid); if (sIdx === -1) return;
+            const s = students[sIdx], p = s.paymentHistory && s.paymentHistory[_activeInvPayIdx]; if (!p) return;
             const nd = prompt(`📅 New Bill Date (YYYY-MM-DD):`, p.date || ''); if (!nd || !/^\d{4}-\d{2}-\d{2}$/.test(nd.trim())) return;
             const nt = parseFloat(prompt(`💵 Total Bill (₹):`, p.totalBill || p.amount || 0)); if (isNaN(nt) || nt < 0) return;
             const spOld = getPaymentSplit(p);
@@ -2437,30 +2497,31 @@
                 if (ndue === 0) s.promiseDate = '';
                 if (p.startDate) s.cycleStartDate = p.startDate; if (p.endDate) s.validUpto = p.endDate;
             }
-            syncStudentPaymentToPersonalIncome(s, p); syncAndSaveData(); renderStudentList(); showInvoiceDetails(_activeInvStudentIdx, _activeInvPayIdx);
+            syncStudentPaymentToPersonalIncome(s, p); syncAndSaveData(false); renderStudentList(); showInvoiceById(_activeInvUid, _activeInvPayIdx);
             alert("✅ Bill & Split Totals updated!");
         }
 
-        function saveQuickDatesFromProfile(idx) {
+        function saveQuickDatesFromProfile(uid) {
+            const idx = getStudentIdxById(uid); if (idx === -1) return;
             const s = students[idx], a = document.getElementById('profEditAdmDate').value, c = document.getElementById('profEditCycleStart').value, v = document.getElementById('profEditValidUpto').value;
             if (a) s.admissionDate = a; if (c) s.cycleStartDate = c; if (v) s.validUpto = v;
-            syncAndSaveData(); renderStudentList(); openProfileModal(idx); alert("✅ Dates updated!");
+            syncAndSaveData(false); renderStudentList(); openProfileById(uid); alert("✅ Dates updated!");
         }
         function autoCalcProfileValidDate() { const c = document.getElementById('profEditCycleStart').value; if (c) document.getElementById('profEditValidUpto').value = addExact28DayMonths(c, parseInt(document.getElementById('profQuickMonths').value, 10) || 1); }
-        async function openProfileModal(index) {
-            const s = students[index]; if (!s) return;
-            const cached = studentDocsCache[String(s.uniId)] || {};
-            _renderProfileContent(index, cached);
+        async function openProfileById(uid) {
+            const index = getStudentIdxById(uid); if (index === -1) return;
+            const s = students[index], cached = studentDocsCache[String(s.uniId)] || {};
+            _renderProfileContent(s, cached);
             document.getElementById('profileModal').classList.remove('hidden');
             if (!cached.aadhaarFront || !cached.aadhaarBack || !cached.photoFull) {
                 const doc = await fetchSingleStudentDoc(s.uniId);
                 if (doc && (doc.aadhaarFront || doc.aadhaarBack || doc.photoFull) && !document.getElementById('profileModal').classList.contains('hidden')) {
-                    _renderProfileContent(index, doc);
+                    _renderProfileContent(s, doc);
                 }
             }
         }
-        function _renderProfileContent(index, doc) {
-            const s = students[index], hist = s.paymentHistory || [], totP = hist.reduce((a, r) => a + (parseFloat(r.amount) || 0), 0);
+        function _renderProfileContent(s, doc) {
+            const uid = s.uniId, hist = s.paymentHistory || [], totP = hist.reduce((a, r) => a + (parseFloat(r.amount) || 0), 0);
             const av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
             const rem = s.reminderStats || { wa: 0, sms: 0, mail: 0 }, ageTxt = s.dob ? ` <span class="bg-indigo-100 text-indigo-900 px-1.5 py-0.5 rounded font-extrabold">(${calculateExactAgeYMD(s.dob)})</span>` : '';
             const failHtml = (s.promiseHistory || []).map((f, i) => `<li class="text-xs text-red-700 font-semibold">❌ <b>Fail #${i+1}:</b> ${formatDisplayDate(f.failedDate)} ➔ <b>${formatDisplayDate(f.newDate)}</b></li>`).join('');
@@ -2471,12 +2532,12 @@
                     <div class="bg-emerald-50 border border-emerald-200 p-3 rounded-xl"><p class="text-[11px] font-bold text-emerald-800">💰 Lifetime Paid</p><h4 class="text-lg font-extrabold text-emerald-700">₹${totP} (${hist.length}x)</h4></div>
                     <div class="bg-amber-50 border border-amber-200 p-3 rounded-xl"><p class="text-[11px] font-bold text-amber-900">🔔 Reminders & Security</p><h4 class="text-xs font-extrabold mt-1">WA:${rem.wa||0} | SMS:${rem.sms||0} | Mail:${rem.mail||0}</h4><p class="text-[10px] text-indigo-800 font-bold">🔑 Security: ₹${s.lockerSecurityPaid||0}</p></div>
                 </div>
-                <div class="bg-blue-50 p-3 rounded-xl border border-blue-200 mb-4 text-xs"><h4 class="font-extrabold text-blue-900 mb-2">📅 Direct Date Editor</h4><div class="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end"><div><label class="block font-bold mb-1">Admission</label><input type="date" id="profEditAdmDate" value="${s.admissionDate||''}" class="w-full border p-1.5 rounded-lg bg-white"></div><div><label class="block font-bold mb-1">Plan Start</label><input type="date" id="profEditCycleStart" value="${s.cycleStartDate||''}" onchange="autoCalcProfileValidDate()" class="w-full border p-1.5 rounded-lg bg-white"></div><div><label class="block font-bold mb-1">Add 28d/M</label><select id="profQuickMonths" onchange="autoCalcProfileValidDate()" class="w-full border p-1.5 rounded-lg bg-white"><option value="1">+1M</option><option value="2">+2M</option><option value="3">+3M</option><option value="6">+6M</option><option value="12">+12M</option></select></div><div><label class="block font-bold mb-1">Valid Upto</label><input type="date" id="profEditValidUpto" value="${s.validUpto||''}" class="w-full border p-1.5 rounded-lg font-extrabold text-red-700 bg-white"></div></div><div class="mt-2 text-right"><button onclick="saveQuickDatesFromProfile(${index})" class="bg-blue-700 text-white px-4 py-1.5 rounded-lg font-extrabold">💾 Update Dates</button></div></div>
-                <div class="flex flex-col sm:flex-row items-center gap-4 bg-slate-50 p-4 rounded-xl border mb-4 text-xs"><img src="${av}" onclick="zoomStudentPhotoByIdx(${index})" class="w-24 h-24 rounded-xl face-focus-thumb shadow-md cursor-pointer"><div class="space-y-1 w-full"><div class="flex flex-wrap items-center gap-2"><span class="theme-maroon-solid text-white px-2.5 py-0.5 rounded font-extrabold">ID: ${s.uniId}</span><h2 class="text-lg font-extrabold official-name-color uppercase">${s.fullName}</h2><span class="bg-slate-200 px-2 py-0.5 rounded font-bold">${s.gender||'Male'}</span></div><p>📞 <a href="tel:${s.mobile}" class="text-blue-700 font-extrabold">${s.mobile}</a> | 🏠 Guardian: ${s.guardianMobile?`<a href="tel:${s.guardianMobile}" class="text-indigo-700 font-extrabold">${s.guardianMobile}</a>`:'N/A'}</p><p>📍 <b>${s.address}</b></p><p>🎂 DOB: <b>${formatDisplayDate(s.dob||'N/A')}</b>${ageTxt} | 📚 <b>${s.studyCourse}</b></p><p>⏱️ <b>${cleanShiftName(s.shiftPlan)}</b> | 💺 ${formatResDualColorHtml(s)}</p></div></div>
+                <div class="bg-blue-50 p-3 rounded-xl border border-blue-200 mb-4 text-xs"><h4 class="font-extrabold text-blue-900 mb-2">📅 Direct Date Editor</h4><div class="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end"><div><label class="block font-bold mb-1">Admission</label><input type="date" id="profEditAdmDate" value="${s.admissionDate||''}" class="w-full border p-1.5 rounded-lg bg-white"></div><div><label class="block font-bold mb-1">Plan Start</label><input type="date" id="profEditCycleStart" value="${s.cycleStartDate||''}" onchange="autoCalcProfileValidDate()" class="w-full border p-1.5 rounded-lg bg-white"></div><div><label class="block font-bold mb-1">Add 28d/M</label><select id="profQuickMonths" onchange="autoCalcProfileValidDate()" class="w-full border p-1.5 rounded-lg bg-white"><option value="1">+1M</option><option value="2">+2M</option><option value="3">+3M</option><option value="6">+6M</option><option value="12">+12M</option></select></div><div><label class="block font-bold mb-1">Valid Upto</label><input type="date" id="profEditValidUpto" value="${s.validUpto||''}" class="w-full border p-1.5 rounded-lg font-extrabold text-red-700 bg-white"></div></div><div class="mt-2 text-right"><button onclick="saveQuickDatesFromProfile(${uid})" class="bg-blue-700 text-white px-4 py-1.5 rounded-lg font-extrabold">💾 Update Dates</button></div></div>
+                <div class="flex flex-col sm:flex-row items-center gap-4 bg-slate-50 p-4 rounded-xl border mb-4 text-xs"><img src="${av}" onclick="zoomStudentPhotoById(${uid})" class="w-24 h-24 rounded-xl face-focus-thumb shadow-md cursor-pointer"><div class="space-y-1 w-full"><div class="flex flex-wrap items-center gap-2"><span class="theme-maroon-solid text-white px-2.5 py-0.5 rounded font-extrabold">ID: ${uid}</span><h2 class="text-lg font-extrabold official-name-color uppercase">${s.fullName}</h2><span class="bg-slate-200 px-2 py-0.5 rounded font-bold">${s.gender||'Male'}</span></div><p>📞 <a href="tel:${s.mobile}" class="text-blue-700 font-extrabold">${s.mobile}</a> | 🏠 Guardian: ${s.guardianMobile?`<a href="tel:${s.guardianMobile}" class="text-indigo-700 font-extrabold">${s.guardianMobile}</a>`:'N/A'}</p><p>📍 <b>${s.address}</b></p><p>🎂 DOB: <b>${formatDisplayDate(s.dob||'N/A')}</b>${ageTxt} | 📚 <b>${s.studyCourse}</b></p><p>⏱️ <b>${cleanShiftName(s.shiftPlan)}</b> | 💺 ${formatResDualColorHtml(s)}</p></div></div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4"><div class="border p-2 rounded-xl bg-slate-50 text-center"><p class="text-xs font-extrabold mb-1">📄 Doc Front</p>${dFront?`<img src="${dFront}" onclick="zoomHdImage('${dFront}','Front - ${s.fullName}')" class="h-44 w-full object-contain rounded cursor-pointer bg-white">`:`<p class="text-xs text-slate-400 py-10">No Front Doc</p>`}</div><div class="border p-2 rounded-xl bg-slate-50 text-center"><p class="text-xs font-extrabold mb-1">📄 Doc Back</p>${dBack?`<img src="${dBack}" onclick="zoomHdImage('${dBack}','Back - ${s.fullName}')" class="h-44 w-full object-contain rounded cursor-pointer bg-white">`:`<p class="text-xs text-slate-400 py-10">No Back Doc</p>`}</div></div>
                 <div class="bg-red-50 p-3 rounded-xl border border-red-200 mb-4"><h4 class="text-xs font-extrabold text-red-900 mb-1">⚠️ Promise History (${(s.promiseHistory||[]).length})</h4>${failHtml?`<ul>${failHtml}</ul>`:`<p class="text-xs text-slate-500">No failed promises.</p>`}</div>
                 <h4 class="text-xs sm:text-sm font-extrabold theme-maroon-text mb-2">📜 Complete Bill History (${hist.length})</h4>
-                <div class="overflow-x-auto border rounded-xl"><table class="w-full text-left text-xs"><thead class="bg-slate-800 text-white font-extrabold"><tr><th class="p-2">No.</th><th class="p-2">Month</th><th class="p-2">Bill Date</th><th class="p-2">Paid</th><th class="p-2">Due</th><th class="p-2">Mode</th><th class="p-2">Period</th><th class="p-2 text-center">Bill</th></tr></thead><tbody>${!hist.length?`<tr><td colspan="8" class="p-4 text-center text-slate-500">No bills.</td></tr>`:hist.map((p,i)=>`<tr class="border-b hover:bg-slate-50"><td class="p-2 font-extrabold">${i+1}</td><td class="p-2 font-extrabold text-indigo-800 whitespace-nowrap">${formatYearMonthLabel((p.date||'').slice(0,7))}</td><td class="p-2 font-bold text-purple-900 whitespace-nowrap">${formatDisplayDate(p.date)}</td><td class="p-2 font-extrabold text-emerald-700">₹${p.amount||0}</td><td class="p-2 font-bold ${(parseFloat(p.dueAfter)||0)>0?'text-red-600':'text-slate-400'}">₹${p.dueAfter||0}</td><td class="p-2 font-semibold">${p.mode||'Cash'}</td><td class="p-2 text-slate-600">${p.period||p.type||'Fee'}</td><td class="p-2 text-center"><button onclick="showInvoiceDetails(${index},${i})" class="bg-teal-700 text-white px-2.5 py-1 rounded text-[10px] font-extrabold">🧾 Bill #${i+1}</button></td></tr>`).join('')}</tbody></table></div>`;
+                <div class="overflow-x-auto border rounded-xl"><table class="w-full text-left text-xs"><thead class="bg-slate-800 text-white font-extrabold"><tr><th class="p-2">No.</th><th class="p-2">Month</th><th class="p-2">Bill Date</th><th class="p-2">Paid</th><th class="p-2">Due</th><th class="p-2">Mode</th><th class="p-2">Period</th><th class="p-2 text-center">Bill</th></tr></thead><tbody>${!hist.length?`<tr><td colspan="8" class="p-4 text-center text-slate-500">No bills.</td></tr>`:hist.map((p,i)=>`<tr class="border-b hover:bg-slate-50"><td class="p-2 font-extrabold">${i+1}</td><td class="p-2 font-extrabold text-indigo-800 whitespace-nowrap">${formatYearMonthLabel((p.date||'').slice(0,7))}</td><td class="p-2 font-bold text-purple-900 whitespace-nowrap">${formatDisplayDate(p.date)}</td><td class="p-2 font-extrabold text-emerald-700">₹${p.amount||0}</td><td class="p-2 font-bold ${(parseFloat(p.dueAfter)||0)>0?'text-red-600':'text-slate-400'}">₹${p.dueAfter||0}</td><td class="p-2 font-semibold">${p.mode||'Cash'}</td><td class="p-2 text-slate-600">${p.period||p.type||'Fee'}</td><td class="p-2 text-center"><button onclick="showInvoiceById(${uid},${i})" class="bg-teal-700 text-white px-2.5 py-1 rounded text-[10px] font-extrabold">🧾 Bill #${i+1}</button></td></tr>`).join('')}</tbody></table></div>`;
         }
         function closeProfileModal() { document.getElementById('profileModal').classList.add('hidden'); }
 
@@ -2599,7 +2660,8 @@
             try { const d = await (await fetch(`https://inputtools.google.com/request?text=${encodeURIComponent(c)}&itc=hi-t-i0-und&num=1`)).json(); if (d && d[0] === 'SUCCESS' && d[1][0][1][0]) return (hindiNameCache[c] = d[1][0][1][0]); } catch (e) {}
             return c;
         }
-        async function openReminderModal(index) {
+        async function openReminderById(uid) {
+            const index = getStudentIdxById(uid); if (index === -1) return;
             const s = students[index], today = new Date().toISOString().split('T')[0]; if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
             const exp = s.validUpto && s.validUpto < today, expI = exp ? getExpiredDailyDuesInfo(s, today) : null, due = exp ? expI.totalEstimatedDue : (parseFloat(s.remainingDue) || 0);
             document.getElementById('reminderStudentLabel').innerHTML = `ID: ${s.uniId} — ${s.fullName} (<a href="tel:${s.mobile}" class="text-blue-700 underline">📞 ${s.mobile}</a>)`;
@@ -2611,28 +2673,29 @@
             document.getElementById('reminderTextBox').value = due > 0
                 ? `प्रिय ${hi} (ID: ${s.uniId}), नमस्ते 🙏\nआशा है आपकी पढ़ाई अच्छी चल रही होगी। बुद्धा लाइब्रेरी में आपकी फीस का ₹${due} काफी दिनों से बकाया चल रहा है${exp ? ` (वैधता ${formatDisplayDate(s.validUpto)} को पूरी हो चुकी है)` : ''}${s.promiseDate ? ` और आपका वादा ${formatDisplayDate(s.promiseDate)} का था` : ''}। लाइब्रेरी की व्यवस्था सुचारू रखने में आपका सहयोग बहुत ज़रूरी है—कृपया आज ही बकाया राशि जमा कर दें। आभारी रहेंगे! 🙏\n- बुद्धा लाइब्रेरी (7050668855)`
                 : `प्रिय ${hi} (ID: ${s.uniId}), नमस्ते 🙏\nबुद्धा लाइब्रेरी में आपकी मेंबरशिप की वैधता ${formatDisplayDate(s.validUpto)} को पूरी हो रही है। कृपया अपनी सीट सुरक्षित रखने हेतु समय पर रिन्यू करा लें। 🙏\n- बुद्धा लाइब्रेरी (7050668855)`;
-            document.getElementById('remBtnWhatsapp').onclick = () => { s.reminderStats.wa++; syncAndSaveData(); upd(); renderStudentList(); window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank'); };
-            document.getElementById('remBtnSms').onclick = () => { s.reminderStats.sms++; syncAndSaveData(); upd(); renderStudentList(); window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_self'); };
-            document.getElementById('remBtnGmail').onclick = () => { s.reminderStats.mail++; syncAndSaveData(); upd(); renderStudentList(); window.open(`mailto:${s.emailId||''}?subject=${encodeURIComponent(`बुद्धा लाइब्रेरी शुल्क सूचना - ${hi}`)}&body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank'); };
+            document.getElementById('remBtnWhatsapp').onclick = () => { s.reminderStats.wa++; syncAndSaveData(false); upd(); renderStudentList(); window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank'); };
+            document.getElementById('remBtnSms').onclick = () => { s.reminderStats.sms++; syncAndSaveData(false); upd(); renderStudentList(); window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_self'); };
+            document.getElementById('remBtnGmail').onclick = () => { s.reminderStats.mail++; syncAndSaveData(false); upd(); renderStudentList(); window.open(`mailto:${s.emailId||''}?subject=${encodeURIComponent(`बुद्धा लाइब्रेरी शुल्क सूचना - ${hi}`)}&body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank'); };
         }
         async function openBirthdayModal() {
             const t = new Date().toISOString().split('T')[0], yr = t.slice(0, 4), md = t.slice(5), box = document.getElementById('birthdayListContainer'); box.innerHTML = '';
-            const list = students.map((s, idx) => ({ s, idx })).filter(x => x.s.dob && x.s.dob.slice(5) === md);
+            const list = students.filter(s => s.dob && s.dob.slice(5) === md);
             if (!list.length) { box.innerHTML = `<div class="p-6 text-center text-slate-500 font-bold">🎂 No birthdays today.</div>`; document.getElementById('birthdayModal').classList.remove('hidden'); return; }
-            for (const { s, idx } of list) {
+            for (const s of list) {
                 const w = s.lastBdayWishYear === yr, hi = await toHindiName(s.fullName), av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
-                box.innerHTML += `<div class="p-3 rounded-xl border flex items-center justify-between gap-2 ${w?'bg-emerald-50 border-emerald-300':'bg-pink-50 border-pink-200'}"><div class="flex items-center gap-2.5"><img src="${av}" class="w-11 h-11 rounded-lg face-focus-thumb"><div><span class="bg-pink-600 text-white text-[10px] font-extrabold px-2 rounded">ID: ${s.uniId}</span><h4 class="font-extrabold text-xs mt-0.5">${hi}</h4><p class="text-[11px] font-bold">📞 ${s.mobile}</p></div></div><button onclick="sendHindiBirthdayWish(${idx})" class="bg-pink-600 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold">${w?'✅ Sent Again':'🎂 Wish (WA)'}</button></div>`;
+                box.innerHTML += `<div class="p-3 rounded-xl border flex items-center justify-between gap-2 ${w?'bg-emerald-50 border-emerald-300':'bg-pink-50 border-pink-200'}"><div class="flex items-center gap-2.5"><img src="${av}" class="w-11 h-11 rounded-lg face-focus-thumb"><div><span class="bg-pink-600 text-white text-[10px] font-extrabold px-2 rounded">ID: ${s.uniId}</span><h4 class="font-extrabold text-xs mt-0.5">${hi}</h4><p class="text-[11px] font-bold">📞 ${s.mobile}</p></div></div><button onclick="sendHindiBirthdayWishById(${s.uniId})" class="bg-pink-600 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold">${w?'✅ Sent Again':'🎂 Wish (WA)'}</button></div>`;
             }
             document.getElementById('birthdayModal').classList.remove('hidden');
         }
-        async function sendHindiBirthdayWish(idx) {
+        async function sendHindiBirthdayWishById(uid) {
+            const idx = getStudentIdxById(uid); if (idx === -1) return;
             const s = students[idx], hi = await toHindiName(s.fullName);
-            s.lastBdayWishYear = new Date().toISOString().split('T')[0].slice(0, 4); syncAndSaveData(); openBirthdayModal();
+            s.lastBdayWishYear = new Date().toISOString().split('T')[0].slice(0, 4); syncAndSaveData(false); openBirthdayModal();
             window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(`प्रिय ${hi}, नमस्ते! 🎂🎉\n*बुद्धा लाइब्रेरी* परिवार की ओर से जन्मदिन की हार्दिक शुभकामनाएँ! 🌟📚\n📍 कच्ची दरगाह, पटना | 📞 7050668855`)}`, '_blank');
         }
-        async function zoomStudentPhotoByIdx(idx) {
-            const s = students[idx]; if (!s) return;
-            const thumb = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
+        async function zoomStudentPhotoById(uid) {
+            const idx = getStudentIdxById(uid); if (idx === -1) return;
+            const s = students[idx], thumb = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
             zoomHdImage((studentDocsCache[String(s.uniId)] && studentDocsCache[String(s.uniId)].photoFull) || thumb, `${s.fullName} (ID: ${s.uniId})`);
             if (!(studentDocsCache[String(s.uniId)] && studentDocsCache[String(s.uniId)].photoFull)) {
                 const doc = await fetchSingleStudentDoc(s.uniId);
@@ -2686,7 +2749,7 @@
                             if (Array.isArray(d.personalIncomes)) { personalIncomes = mergeLedgerArrays(personalIncomes, d.personalIncomes, 'source'); localStorage.setItem('buddha_library_personal_incomes', JSON.stringify(personalIncomes)); }
                             if (Array.isArray(d.expenses)) { expenses = mergeLedgerArrays(expenses, d.expenses, 'title'); localStorage.setItem('buddha_library_expenses', JSON.stringify(expenses)); }
                         }
-                        normalizeStudentDates(); syncAndSaveData(); syncPersonalLedgerToFirebase(); renderStudentList(); alert("✅ Full Backup Restored!");
+                        normalizeStudentDates(); syncAndSaveData(true); syncPersonalLedgerToFirebase(); renderStudentList(); alert("✅ Full Backup Restored!");
                     } catch (err) { alert("❌ Invalid Backup File!"); }
                 };
             }; inp.click();
