@@ -979,7 +979,7 @@
         </div>
     </div>
 
-<!-- ================= UNIFIED CLEAN ENGINE v3.0 FAST (BUDDHA LIBRARY) ================= -->
+<!-- ================= UNIFIED CLEAN ENGINE v3.1 SHIELD (BUDDHA LIBRARY) ================= -->
     <script>
         const TOTAL_SEATS = 250, TOTAL_CHAIRS = 250, TOTAL_LOCKERS = 90;
         const ADMISSION_ONE_TIME_FEE = 200, LOCKER_MONTHLY_FEE = 50, LOCKER_SECURITY_DEPOSIT = 200;
@@ -995,6 +995,7 @@
         let tempUploads = { photoThumb: '', photoFull: '', frontBase64: '', backBase64: '', rawStudent: '', rawFront: '', rawBack: '', dirty: false };
         let hindiNameCache = {}, deferredPwaPrompt = null, zoomModalRotation = 0, _appInitialized = false;
         let _isSyncing = false, _pendingSync = false, _searchTimer = null, _duesSearchTimer = null;
+        let _studentFingerprintMap = new Map();
         let myColFilterMode = 'All', myColSearchQuery = '', lastBreakdownPeriod = 'today';
         let currentPromiseFilter = 'All', duesSearchQuery = '';
         let ledgerActiveTab = 'income', secIncFyFilter = 'All', secIncMonthFilter = 'All', secIncModeFilter = 'All', secIncPeriodFilter = 'All', secIncSearchQuery = '', showLedgerFilterBox = false;
@@ -1113,7 +1114,7 @@
         }
         function cleanShiftName(str) { return str ? str.split(' - ₹')[0].split(' — [')[0].replace(/^\d+\.\s*/, '').trim().replace('12 Hrs: ', '') : ''; }
 
-        // ================= 2. FAST DATABASE, DOCS CACHE & INSTANT QUEUED SYNC =================
+        // ================= 2. UNIVERSAL SHIELD, DOCS CACHE & QUEUED SYNC =================
         function openBuddhaBigDB() {
             return new Promise((res, rej) => {
                 if (!window.indexedDB) { rej('No IDB'); return; }
@@ -1131,15 +1132,19 @@
         }
         function saveDocsCacheToIDB() { openBuddhaBigDB().then(db => db.transaction('store', 'readwrite').objectStore('store').put(studentDocsCache, 'student_docs_map')).catch(() => {}); }
         async function fetchSingleStudentDoc(uniId) {
-            const key = String(uniId), cached = studentDocsCache[key];
-            if (cached && (cached.aadhaarFront || cached.aadhaarBack || cached.photoFull)) return cached;
-            if (!firebaseDbUrl) return cached || {};
+            const key = String(uniId), cached = studentDocsCache[key] || {};
+            if (cached.aadhaarFront && cached.aadhaarBack && cached.photoFull) return cached;
+            if (!firebaseDbUrl) return cached;
             try {
                 const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
                 const data = await (await fetch(`${base}student_docs/${key}.json`)).json();
-                if (data && typeof data === 'object') { studentDocsCache[key] = { ...(studentDocsCache[key] || {}), ...data }; saveDocsCacheToIDB(); return studentDocsCache[key]; }
+                if (data && typeof data === 'object') {
+                    studentDocsCache[key] = { ...cached, ...data };
+                    saveDocsCacheToIDB();
+                    return studentDocsCache[key];
+                }
             } catch (e) {}
-            return cached || {};
+            return cached;
         }
         function showSyncBadge(text, bgClass, clickableRetry) {
             let b = document.getElementById('autoSyncStatusPill');
@@ -1154,20 +1159,80 @@
             openBuddhaBigDB().then(db => db.transaction('store', 'readwrite').objectStore('store').put(arr, 'students_list')).catch(() => {});
             if (arr.length <= 10) { try { localStorage.setItem('buddha_library_students', JSON.stringify(arr)); } catch (e) {} }
         }
+        function _calcStudentFingerprint(s) {
+            const { updatedAt, _docDirty, photoFull, aadhaarFront, aadhaarBack, ...rest } = s;
+            return JSON.stringify(rest);
+        }
+        function _refreshFingerprints(arr) {
+            if (!Array.isArray(arr)) return;
+            arr.forEach(s => _studentFingerprintMap.set(String(s.uniId), _calcStudentFingerprint(s)));
+        }
+        function _pickNonEmpty(newerVal, olderVal) {
+            const ok = v => v !== undefined && v !== null && String(v).trim() !== '' && String(v).trim() !== 'N/A';
+            return ok(newerVal) ? newerVal : (ok(olderVal) ? olderVal : (newerVal || ''));
+        }
+        function _mergePaymentArrays(arrA, arrB) {
+            const map = new Map();
+            const keyOf = p => p.invNo ? String(p.invNo) : `${p.date||''}|${p.amount||0}|${p.type||''}|${p.mode||''}`;
+            (arrA || []).forEach(p => map.set(keyOf(p), p));
+            (arrB || []).forEach(p => { const k = keyOf(p), ex = map.get(k); map.set(k, ex ? { ...ex, ...p } : p); });
+            return Array.from(map.values()).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+        }
+        function _mergePromiseArrays(arrA, arrB) {
+            const map = new Map();
+            (arrA || []).forEach(f => map.set(`${f.failedDate||''}|${f.newDate||''}`, f));
+            (arrB || []).forEach(f => map.set(`${f.failedDate||''}|${f.newDate||''}`, f));
+            return Array.from(map.values());
+        }
+        function smartMergeStudentRecord(localSt, remoteSt) {
+            if (!localSt) return remoteSt;
+            if (!remoteSt) return localSt;
+            const today = new Date().toISOString().split('T')[0];
+            const lTime = Number(localSt.updatedAt) || 0, rTime = Number(remoteSt.updatedAt) || 0;
+            const newer = (lTime >= rTime) ? localSt : remoteSt, older = (lTime >= rTime) ? remoteSt : localSt;
+            const clearedAllDues = (parseFloat(newer.remainingDue) || 0) <= 0 && newer.validUpto && newer.validUpto >= today;
+            const lRem = localSt.reminderStats || { wa: 0, sms: 0, mail: 0 }, rRem = remoteSt.reminderStats || { wa: 0, sms: 0, mail: 0 };
+            const keepEmptySeats = Boolean(newer.isOut);
+
+            return {
+                ...older, ...newer,
+                fullName: _pickNonEmpty(newer.fullName, older.fullName),
+                gender: _pickNonEmpty(newer.gender, older.gender) || 'Male',
+                mobile: _pickNonEmpty(newer.mobile, older.mobile),
+                guardianMobile: _pickNonEmpty(newer.guardianMobile, older.guardianMobile),
+                emailId: _pickNonEmpty(newer.emailId, older.emailId),
+                dob: _pickNonEmpty(newer.dob, older.dob),
+                address: _pickNonEmpty(newer.address, older.address),
+                studyCourse: _pickNonEmpty(newer.studyCourse, older.studyCourse),
+                shiftPlan: _pickNonEmpty(newer.shiftPlan, older.shiftPlan),
+                admissionDate: _pickNonEmpty(newer.admissionDate, older.admissionDate),
+                cycleStartDate: _pickNonEmpty(newer.cycleStartDate, older.cycleStartDate),
+                validUpto: _pickNonEmpty(newer.validUpto, older.validUpto),
+                seatNo: keepEmptySeats ? (newer.seatNo || '') : _pickNonEmpty(newer.seatNo, older.seatNo),
+                chairNo: keepEmptySeats ? (newer.chairNo || '') : _pickNonEmpty(newer.chairNo, older.chairNo),
+                lockerNo: keepEmptySeats ? (newer.lockerNo || '') : _pickNonEmpty(newer.lockerNo, older.lockerNo),
+                keyNo: keepEmptySeats ? (newer.keyNo || '') : _pickNonEmpty(newer.keyNo, older.keyNo),
+                promiseDate: clearedAllDues ? (newer.promiseDate || '') : _pickNonEmpty(newer.promiseDate, older.promiseDate),
+                promiseHistory: _mergePromiseArrays(older.promiseHistory, newer.promiseHistory),
+                paymentHistory: _mergePaymentArrays(older.paymentHistory, newer.paymentHistory),
+                reminderStats: {
+                    wa: Math.max(Number(lRem.wa) || 0, Number(rRem.wa) || 0),
+                    sms: Math.max(Number(lRem.sms) || 0, Number(rRem.sms) || 0),
+                    mail: Math.max(Number(lRem.mail) || 0, Number(rRem.mail) || 0)
+                },
+                photo: (newer.photo && newer.photo.length > 30) ? newer.photo : (older.photo || ''),
+                photoFull: (newer.photoFull && newer.photoFull.length > 30) ? newer.photoFull : (older.photoFull || ''),
+                aadhaarFront: (newer.aadhaarFront && newer.aadhaarFront.length > 30) ? newer.aadhaarFront : (older.aadhaarFront || ''),
+                aadhaarBack: (newer.aadhaarBack && newer.aadhaarBack.length > 30) ? newer.aadhaarBack : (older.aadhaarBack || ''),
+                updatedAt: Math.max(lTime, rTime)
+            };
+        }
         function mergeStudentArrays(localArr, remoteArr) {
             if (!Array.isArray(remoteArr) || !remoteArr.length) return localArr;
             if (!Array.isArray(localArr) || !localArr.length) return remoteArr;
             const map = new Map();
             localArr.forEach(s => map.set(String(s.uniId), s));
-            remoteArr.forEach(s => {
-                const k = String(s.uniId), ex = map.get(k);
-                map.set(k, !ex ? s : {
-                    ...ex, ...s,
-                    photo: (s.photo && s.photo.length > 30) ? s.photo : (ex.photo || ''),
-                    aadhaarFront: (s.aadhaarFront && s.aadhaarFront.length > 30) ? s.aadhaarFront : (ex.aadhaarFront || ''),
-                    aadhaarBack: (s.aadhaarBack && s.aadhaarBack.length > 30) ? s.aadhaarBack : (ex.aadhaarBack || '')
-                });
-            });
+            remoteArr.forEach(s => { const k = String(s.uniId); map.set(k, smartMergeStudentRecord(map.get(k), s)); });
             return Array.from(map.values()).sort((a, b) => (parseInt(a.uniId, 10) || 99999) - (parseInt(b.uniId, 10) || 99999));
         }
         function mergeLedgerArrays(localArr, remoteArr, keyField) {
@@ -1179,18 +1244,39 @@
             remoteArr.forEach(i => map.set(mk(i), i));
             return Array.from(map.values());
         }
+        async function uploadDocsOneByOne(docsMap) {
+            if (!firebaseDbUrl) return true;
+            const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/', keys = Object.keys(docsMap);
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (keys.length > 1) showSyncBadge(`📤 Syncing Docs (${i + 1}/${keys.length})...`, 'bg-indigo-700', false);
+                const r = await fetch(`${base}student_docs/${k}.json`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(docsMap[k]) });
+                if (!r.ok) return false;
+            }
+            return true;
+        }
         async function syncAndSaveData(forceDocsUpload) {
             if (!Array.isArray(students) || !students.length) { showSyncBadge('🛡️ Zero-Data Protected', 'bg-amber-600', false); return; }
             const docsPatch = {}; let hasNewDocs = false;
+            const nowTs = Date.now();
             students.forEach(s => {
-                const k = String(s.uniId);
-                if ((s._docDirty || forceDocsUpload) && ((s.photoFull && s.photoFull.length > 30) || (s.aadhaarFront && s.aadhaarFront.length > 30) || (s.aadhaarBack && s.aadhaarBack.length > 30))) {
-                    const pack = { ...(studentDocsCache[k] || {}), ...(s.photoFull ? { photoFull: s.photoFull } : {}), ...(s.aadhaarFront ? { aadhaarFront: s.aadhaarFront } : {}), ...(s.aadhaarBack ? { aadhaarBack: s.aadhaarBack } : {}) };
+                const k = String(s.uniId), fp = _calcStudentFingerprint(s);
+                if (_studentFingerprintMap.get(k) !== fp || !s.updatedAt) { s.updatedAt = nowTs; _studentFingerprintMap.set(k, fp); }
+                const hasHeavy = (s.photoFull && s.photoFull.length > 30) || (s.aadhaarFront && s.aadhaarFront.length > 30) || (s.aadhaarBack && s.aadhaarBack.length > 30);
+                if (hasHeavy) {
+                    const pack = {
+                        ...(studentDocsCache[k] || {}),
+                        ...(s.photoFull && s.photoFull.length > 30 ? { photoFull: s.photoFull } : {}),
+                        ...(s.aadhaarFront && s.aadhaarFront.length > 30 ? { aadhaarFront: s.aadhaarFront } : {}),
+                        ...(s.aadhaarBack && s.aadhaarBack.length > 30 ? { aadhaarBack: s.aadhaarBack } : {})
+                    };
                     studentDocsCache[k] = pack; docsPatch[k] = pack; hasNewDocs = true;
+                } else if (forceDocsUpload && studentDocsCache[k] && (studentDocsCache[k].aadhaarFront || studentDocsCache[k].aadhaarBack || studentDocsCache[k].photoFull)) {
+                    docsPatch[k] = studentDocsCache[k]; hasNewDocs = true;
                 }
                 delete s._docDirty; delete s.photoFull; delete s.aadhaarFront; delete s.aadhaarBack;
             });
-            if (hasNewDocs) saveDocsCacheToIDB();
+            if (Object.keys(studentDocsCache).length) saveDocsCacheToIDB();
             saveStudentsToBigDB(students);
             updateDashboardStats();
             if (!firebaseDbUrl) return;
@@ -1200,20 +1286,22 @@
             showSyncBadge('⚡ Syncing...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
             try {
-                if (hasNewDocs) {
-                    const dr = await fetch(base + 'student_docs.json', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(docsPatch) });
-                    if (!dr.ok) throw new Error();
-                }
+                if (hasNewDocs) { const ok = await uploadDocsOneByOne(docsPatch); if (!ok) throw new Error(); }
                 const res = await fetch(base + 'library_data.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(students) });
                 if (!res.ok) throw new Error();
-                showSyncBadge('✅ Cloud Synced', 'bg-emerald-700', false);
+                localStorage.removeItem('buddha_unsynced_pending');
+                showSyncBadge('✅ All Data Synced', 'bg-emerald-700', false);
             } catch (err) {
-                showSyncBadge('⚠️ Offline - Retry', 'bg-red-600', true);
+                localStorage.setItem('buddha_unsynced_pending', '1');
+                showSyncBadge('⚠️ Offline (Auto-Retry Ready)', 'bg-red-600', true);
             } finally {
                 _isSyncing = false;
                 if (_pendingSync) { _pendingSync = false; syncAndSaveData(false); }
             }
         }
+        window.addEventListener('online', () => {
+            if (localStorage.getItem('buddha_unsynced_pending') === '1') { syncAndSaveData(true); syncPersonalLedgerToFirebase(); }
+        });
         function syncPersonalLedgerToFirebase() {
             if (!firebaseDbUrl) return;
             if ((!Array.isArray(personalIncomes) || !personalIncomes.length) && (!Array.isArray(expenses) || !expenses.length)) return;
@@ -1248,9 +1336,13 @@
             const url = (firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/') + 'library_data.json';
             fetch(url).then(r => r.json()).then(data => {
                 if (Array.isArray(data) && data.length) {
-                    const prev = students.length; students = mergeStudentArrays(students, data);
-                    normalizeStudentDates(); saveStudentsToBigDB(students); renderStudentList(); updateDashboardStats();
-                    if (students.length > data.length || prev > data.length) syncAndSaveData(false);
+                    const beforeJson = JSON.stringify(students);
+                    students = mergeStudentArrays(students, data);
+                    normalizeStudentDates(); _refreshFingerprints(students); saveStudentsToBigDB(students);
+                    renderStudentList(); updateDashboardStats();
+                    if (JSON.stringify(students) !== JSON.stringify(data) || beforeJson !== JSON.stringify(students) || localStorage.getItem('buddha_unsynced_pending') === '1') {
+                        syncAndSaveData(false);
+                    }
                 } else if (students.length) syncAndSaveData(false);
             }).catch(() => {});
             fetchPersonalLedgerFromFirebase();
@@ -1258,7 +1350,12 @@
         function loadStudentsFromBigDBInBackground() {
             openBuddhaBigDB().then(db => {
                 const req = db.transaction('store', 'readonly').objectStore('store').get('students_list');
-                req.onsuccess = () => { if (Array.isArray(req.result) && req.result.length) { students = mergeStudentArrays(req.result, students); normalizeStudentDates(); renderStudentList(); updateDashboardStats(); } };
+                req.onsuccess = () => {
+                    if (Array.isArray(req.result) && req.result.length) {
+                        students = mergeStudentArrays(req.result, students);
+                        normalizeStudentDates(); _refreshFingerprints(students); renderStudentList(); updateDashboardStats();
+                    }
+                };
             }).catch(() => {});
         }
 
@@ -1402,12 +1499,13 @@
         function initSystem() {
             if (_appInitialized) return;
             _appInitialized = true;
-            loadDocsCacheFromIDB(); normalizeStudentDates(); applyUiPolish(); setupScrollJumpAndAutoCloseOptions();
+            loadDocsCacheFromIDB(); normalizeStudentDates(); _refreshFingerprints(students);
+            applyUiPolish(); setupScrollJumpAndAutoCloseOptions();
             const today = new Date().toISOString().split('T')[0];
             ['admissionDateInput', 'cycleStartDate', 'manualBillDate', 'expDate'].forEach(id => { const el = document.getElementById(id); if (el) el.value = today; });
             if (libraryLogo) applyLogoToUi(libraryLogo);
             if (founderPhoto) applyFounderPhotoToUi(founderPhoto);
-            update28DayValidity(); renderStudentList(); updateDashboardStats(); loadStudentsFromBigDBInBackground();
+            renderStudentList(); updateDashboardStats(); loadStudentsFromBigDBInBackground();
             if (firebaseDbUrl) {
                 const st = document.getElementById('menuSyncText');
                 if (st) { st.innerText = "(Connected 🟢)"; st.className = "text-[10px] text-emerald-600 ml-auto font-extrabold"; }
@@ -1449,7 +1547,7 @@
             document.getElementById('validUpto').value = addExact28DayMonths(st, parseInt(document.getElementById('durationMonths').value, 10) || 1);
             recalcAdmissionBill();
         }
-        function recalcAdmissionBill() {
+        function recalcAdmissionBill(preserveEnteredPaid) {
             const sel = document.getElementById('shiftPlan'), rate = parseFloat(sel.options[sel.selectedIndex].getAttribute('data-rate')) || 300;
             const m = parseInt(document.getElementById('durationMonths').value, 10) || 1;
             let shTot = rate * m;
@@ -1458,10 +1556,12 @@
             const loc = document.getElementById('lockerMonthlyCheck').checked ? (LOCKER_MONTHLY_FEE * m) : 0;
             const sec = document.getElementById('lockerSecurityCheck').checked ? LOCKER_SECURITY_DEPOSIT : 0;
             const sub = shTot + adm + loc + sec, gst = document.getElementById('applyGstCheck').checked ? Math.round(sub * 0.05) : 0, tot = sub + gst;
-            document.getElementById('totalBill').value = tot; document.getElementById('paidNow').value = tot;
+            document.getElementById('totalBill').value = tot;
+            if (!preserveEnteredPaid) document.getElementById('paidNow').value = tot;
             if (document.getElementById('paymentMode').value === 'Split (Cash + Online)') {
+                const paidVal = parseFloat(document.getElementById('paidNow').value) || 0;
                 const o = parseFloat(document.getElementById('admOnlineAmt').value) || 0;
-                document.getElementById('admCashAmt').value = Math.max(0, tot - o);
+                document.getElementById('admCashAmt').value = Math.max(0, paidVal - o);
             }
             document.getElementById('admissionBillBreakdown').innerHTML = `💡 <b>Bill Breakdown:</b> Shift (${m}M): ₹${shTot} + Adm: ₹${adm} + Locker: ₹${loc} + Sec: ₹${sec} + GST: ₹${gst} = <b class="text-red-800">Total ₹${tot}</b>`;
             recalcDuesOnly();
@@ -1549,12 +1649,10 @@
         function confirmMediaAdjustment() {
             const c = document.getElementById('cropCanvas'), t = mediaAdjustState.targetType;
             if (t === 'student') {
-                // Ultra-light 160x160 thumbnail (~4-6 KB) for instant list & sync speed
                 const tc = document.createElement('canvas'); tc.width = tc.height = 160;
                 tc.getContext('2d').drawImage(c, 0, 0, 160, 160);
                 tempUploads.photoThumb = tc.toDataURL('image/jpeg', 0.68); tempUploads.dirty = true;
 
-                // Full HD photo (650px) stored separately in student_docs
                 const fc = document.createElement('canvas'), img = mediaAdjustState.img, rot = Math.abs(mediaAdjustState.rotation % 180) === 90;
                 let w = img.width, h = img.height, maxD = 650;
                 if (w > h && w > maxD) { h *= maxD / w; w = maxD; } else if (h > maxD) { w *= maxD / h; h = maxD; }
@@ -1737,8 +1835,11 @@
             document.getElementById('admissionFeeCheck').checked = false;
             document.getElementById('lockerMonthlyCheck').checked = (cleanResNum(s.lockerNo) !== "");
             document.getElementById('lockerSecurityCheck').checked = (parseFloat(s.lockerSecurityPaid) > 0);
-            document.getElementById('totalBill').value = s.totalBill || 0; document.getElementById('paidNow').value = s.paidNow || 0;
-            document.getElementById('remainingDue').value = s.remainingDue || 0; document.getElementById('promiseDate').value = s.promiseDate || '';
+            document.getElementById('totalBill').value = s.totalBill || 0;
+            document.getElementById('paidNow').value = s.paidNow || 0;
+            document.getElementById('remainingDue').value = s.remainingDue || 0;
+            document.getElementById('promiseDate').value = s.promiseDate || '';
+            document.getElementById('admissionBillBreakdown').innerHTML = `💡 <b>Saved Record:</b> Total ₹${s.totalBill || 0} | Paid ₹${s.paidNow || 0} | Due ₹${s.remainingDue || 0}`;
 
             tempUploads = { photoThumb: s.photo || '', photoFull: pFull, frontBase64: aFront, backBase64: aBack, rawStudent: pFull, rawFront: aFront, rawBack: aBack, dirty: false };
             [['student', s.photo], ['front', aFront], ['back', aBack]].forEach(([k, v]) => {
@@ -2346,8 +2447,8 @@
             } catch (e) { btn.innerText = "📤 Share ID Card"; }
         }
 
-        function onRenewLockerChanged() { document.getElementById('renewLockerMonthCheck').checked = (cleanResNum(document.getElementById('renewLockerNo').value) !== ""); recalcRenewalBill(); }
-        function onRenewLockerCheckToggled() { if (!document.getElementById('renewLockerMonthCheck').checked) document.getElementById('renewLockerSecCheck').checked = false; recalcRenewalBill(); }
+        function onRenewLockerChanged() { document.getElementById('renewLockerMonthCheck').checked = (cleanResNum(document.getElementById('renewLockerNo').value) !== ""); recalcRenewalBill(false); }
+        function onRenewLockerCheckToggled() { if (!document.getElementById('renewLockerMonthCheck').checked) document.getElementById('renewLockerSecCheck').checked = false; recalcRenewalBill(false); }
         function openRenewById(uid) {
             const index = getStudentIdxById(uid); if (index === -1) return;
             const s = students[index], today = new Date().toISOString().split('T')[0];
@@ -2373,7 +2474,7 @@
             const totM = (s.paymentHistory || []).reduce((sum, p) => sum + (parseInt(p.months, 10) || 1), 0);
             const tDays = s.admissionDate ? Math.floor((new Date() - new Date(s.admissionDate)) / 86400000) : 0;
             document.getElementById('renewBonusWrap').classList.toggle('hidden', !(totM >= 5 || tDays >= 160));
-            recalcRenewalDates(); recalcRenewalBill(); document.getElementById('renewModal').classList.remove('hidden');
+            recalcRenewalDates(); recalcRenewalBill(false); document.getElementById('renewModal').classList.remove('hidden');
         }
         function closeRenewModal() { document.getElementById('renewModal').classList.add('hidden'); }
         function recalcRenewalDates() {
@@ -2383,17 +2484,19 @@
             if (bonus > 0) { const p = end.split('-'), d = new Date(Date.UTC(parseInt(p[0],10), parseInt(p[1],10)-1, parseInt(p[2],10))); d.setUTCDate(d.getUTCDate() + bonus); end = d.toISOString().split('T')[0]; }
             document.getElementById('renewNewValid').value = end;
         }
-        function recalcRenewalBill() {
+        function recalcRenewalBill(preserveEnteredPaid) {
             const sel = document.getElementById('renewShiftSelect'), rate = parseFloat(sel.options[sel.selectedIndex].getAttribute('data-rate')) || 300;
             const m = parseInt(document.getElementById('renewMonths').value, 10) || 1;
             let sh = rate * m; if (m === 3) sh = Math.round(sh * 0.95); else if (m === 6) sh = Math.round(sh * 0.90); else if (m === 12) sh = Math.round(sh * 0.85);
             const loc = document.getElementById('renewLockerMonthCheck').checked ? (LOCKER_MONTHLY_FEE * m) : 0;
             const sec = document.getElementById('renewLockerSecCheck').checked ? LOCKER_SECURITY_DEPOSIT : 0;
             const tot = document.getElementById('renewGstCheck').checked ? Math.round((sh + loc + sec) * 1.05) : (sh + loc + sec);
-            document.getElementById('renewBillAmt').value = document.getElementById('renewPaidAmt').value = tot;
+            document.getElementById('renewBillAmt').value = tot;
+            if (!preserveEnteredPaid) document.getElementById('renewPaidAmt').value = tot;
             if (document.getElementById('renewPayMode').value === 'Split (Cash + Online)') {
+                const paidVal = parseFloat(document.getElementById('renewPaidAmt').value) || 0;
                 const o = parseFloat(document.getElementById('renOnlineAmt').value) || 0;
-                document.getElementById('renCashAmt').value = Math.max(0, tot - o);
+                document.getElementById('renCashAmt').value = Math.max(0, paidVal - o);
             }
             recalcRenewDue();
         }
@@ -2513,11 +2616,9 @@
             const s = students[index], cached = studentDocsCache[String(s.uniId)] || {};
             _renderProfileContent(s, cached);
             document.getElementById('profileModal').classList.remove('hidden');
-            if (!cached.aadhaarFront || !cached.aadhaarBack || !cached.photoFull) {
-                const doc = await fetchSingleStudentDoc(s.uniId);
-                if (doc && (doc.aadhaarFront || doc.aadhaarBack || doc.photoFull) && !document.getElementById('profileModal').classList.contains('hidden')) {
-                    _renderProfileContent(s, doc);
-                }
+            const doc = await fetchSingleStudentDoc(s.uniId);
+            if (doc && (doc.aadhaarFront || doc.aadhaarBack || doc.photoFull) && !document.getElementById('profileModal').classList.contains('hidden')) {
+                _renderProfileContent(s, doc);
             }
         }
         function _renderProfileContent(s, doc) {
@@ -2733,23 +2834,71 @@
         function exportDriveBackup() {
             localStorage.setItem('buddha_last_backup_ts', String(Date.now()));
             const b = document.getElementById('backupReminderBanner'); if (b) b.remove();
-            const a = document.createElement('a'); a.href = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({ students, personalIncomes, expenses, exportedAt: new Date().toISOString() }));
-            a.download = `buddha_library_full_backup_${new Date().toISOString().split('T')[0]}.json`; a.click();
+            const fullStudents = students.map(s => {
+                const doc = studentDocsCache[String(s.uniId)] || {};
+                return { ...s, ...doc };
+            });
+            const a = document.createElement('a');
+            a.href = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({ students: fullStudents, personalIncomes, expenses, exportedAt: new Date().toISOString() }));
+            a.download = `buddha_library_full_backup_${new Date().toISOString().split('T')[0]}.json`;
+            a.click();
         }
         function triggerRestore() {
             const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json';
             inp.onchange = e => {
                 const r = new FileReader(); r.readAsText(e.target.files[0], 'UTF-8');
-                r.onload = ev => {
+                r.onload = async ev => {
                     try {
                         const d = JSON.parse(ev.target.result);
-                        if (Array.isArray(d)) students = mergeStudentArrays(students, d);
-                        else if (d && typeof d === 'object') {
-                            if (Array.isArray(d.students)) students = mergeStudentArrays(students, d.students);
+                        const backupList = Array.isArray(d) ? d : (d && Array.isArray(d.students) ? d.students : []);
+                        const liveMap = new Map(students.map(st => [String(st.uniId), st]));
+                        const docsToRestore = {};
+                        let restoredDocsCount = 0;
+
+                        backupList.forEach(oldSt => {
+                            const k = String(oldSt.uniId);
+                            const liveSt = liveMap.get(k);
+                            const hasDocs = (oldSt.aadhaarFront && oldSt.aadhaarFront.length > 30) ||
+                                            (oldSt.aadhaarBack && oldSt.aadhaarBack.length > 30) ||
+                                            (oldSt.photoFull && oldSt.photoFull.length > 30);
+
+                            if (hasDocs) {
+                                const pack = {
+                                    ...(studentDocsCache[k] || {}),
+                                    ...(oldSt.photoFull && oldSt.photoFull.length > 30 ? { photoFull: oldSt.photoFull } : {}),
+                                    ...(oldSt.aadhaarFront && oldSt.aadhaarFront.length > 30 ? { aadhaarFront: oldSt.aadhaarFront } : {}),
+                                    ...(oldSt.aadhaarBack && oldSt.aadhaarBack.length > 30 ? { aadhaarBack: oldSt.aadhaarBack } : {})
+                                };
+                                studentDocsCache[k] = pack;
+                                docsToRestore[k] = pack;
+                                restoredDocsCount++;
+                            }
+
+                            const { photoFull, aadhaarFront, aadhaarBack, ...cleanOld } = oldSt;
+                            if (!liveSt) {
+                                liveMap.set(k, cleanOld);
+                            } else {
+                                const olderCopy = { ...cleanOld, updatedAt: 1 };
+                                const newerCopy = { ...liveSt, updatedAt: Math.max(Number(liveSt.updatedAt) || 2, 2) };
+                                liveMap.set(k, smartMergeStudentRecord(newerCopy, olderCopy));
+                            }
+                        });
+
+                        students = Array.from(liveMap.values()).sort((a, b) => (parseInt(a.uniId, 10) || 99999) - (parseInt(b.uniId, 10) || 99999));
+                        if (d && typeof d === 'object') {
                             if (Array.isArray(d.personalIncomes)) { personalIncomes = mergeLedgerArrays(personalIncomes, d.personalIncomes, 'source'); localStorage.setItem('buddha_library_personal_incomes', JSON.stringify(personalIncomes)); }
                             if (Array.isArray(d.expenses)) { expenses = mergeLedgerArrays(expenses, d.expenses, 'title'); localStorage.setItem('buddha_library_expenses', JSON.stringify(expenses)); }
                         }
-                        normalizeStudentDates(); syncAndSaveData(true); syncPersonalLedgerToFirebase(); renderStudentList(); alert("✅ Full Backup Restored!");
+                        if (Object.keys(docsToRestore).length) {
+                            saveDocsCacheToIDB();
+                            await uploadDocsOneByOne(docsToRestore);
+                        }
+                        normalizeStudentDates();
+                        _refreshFingerprints(students);
+                        await syncAndSaveData(false);
+                        syncPersonalLedgerToFirebase();
+                        renderStudentList();
+                        alert(`✅ यूनिवर्सल रीस्टोर पूरा!\n• कुल बच्चे: ${students.length}\n• आधार/फोटो रिकवर: ${restoredDocsCount} बच्चों के\n• नाम, मोबाइल, DOB, पता, फीस और Promise Date सभी सुरक्षित व सिंक हो गए!`);
                     } catch (err) { alert("❌ Invalid Backup File!"); }
                 };
             }; inp.click();
