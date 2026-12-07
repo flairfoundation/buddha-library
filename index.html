@@ -979,7 +979,7 @@
         </div>
     </div>
 
-<!-- ================= UNIFIED CLEAN ENGINE v3.1 SHIELD (BUDDHA LIBRARY) ================= -->
+<!-- ================= UNIFIED CLEAN ENGINE v3.2 SAFE (BUDDHA LIBRARY) ================= -->
     <script>
         const TOTAL_SEATS = 250, TOTAL_CHAIRS = 250, TOTAL_LOCKERS = 90;
         const ADMISSION_ONE_TIME_FEE = 200, LOCKER_MONTHLY_FEE = 50, LOCKER_SECURITY_DEPOSIT = 200;
@@ -995,7 +995,7 @@
         let tempUploads = { photoThumb: '', photoFull: '', frontBase64: '', backBase64: '', rawStudent: '', rawFront: '', rawBack: '', dirty: false };
         let hindiNameCache = {}, deferredPwaPrompt = null, zoomModalRotation = 0, _appInitialized = false;
         let _isSyncing = false, _pendingSync = false, _searchTimer = null, _duesSearchTimer = null;
-        let _studentFingerprintMap = new Map();
+        let _studentFingerprintMap = new Map(), _ignoreNextPopstate = false;
         let myColFilterMode = 'All', myColSearchQuery = '', lastBreakdownPeriod = 'today';
         let currentPromiseFilter = 'All', duesSearchQuery = '';
         let ledgerActiveTab = 'income', secIncFyFilter = 'All', secIncMonthFilter = 'All', secIncModeFilter = 'All', secIncPeriodFilter = 'All', secIncSearchQuery = '', showLedgerFilterBox = false;
@@ -1113,6 +1113,9 @@
             return p.length ? p.join(' | ') : 'N/A';
         }
         function cleanShiftName(str) { return str ? str.split(' - ₹')[0].split(' — [')[0].replace(/^\d+\.\s*/, '').trim().replace('12 Hrs: ', '') : ''; }
+        function pushViewState() {
+            try { history.pushState({ blView: Date.now() }, ''); } catch (e) {}
+        }
 
         // ================= 2. UNIVERSAL SHIELD, DOCS CACHE & QUEUED SYNC =================
         function openBuddhaBigDB() {
@@ -1145,6 +1148,23 @@
                 }
             } catch (e) {}
             return cached;
+        }
+        async function fetchAllStudentDocsInBackground() {
+            if (!firebaseDbUrl) return;
+            try {
+                const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+                const res = await fetch(`${base}student_docs.json`);
+                if (!res.ok) return;
+                const mapData = await res.json();
+                if (mapData && typeof mapData === 'object') {
+                    Object.keys(mapData).forEach(k => {
+                        if (mapData[k] && typeof mapData[k] === 'object') {
+                            studentDocsCache[String(k)] = { ...(studentDocsCache[String(k)] || {}), ...mapData[k] };
+                        }
+                    });
+                    saveDocsCacheToIDB();
+                }
+            } catch (e) {}
         }
         function showSyncBadge(text, bgClass, clickableRetry) {
             let b = document.getElementById('autoSyncStatusPill');
@@ -1232,7 +1252,11 @@
             if (!Array.isArray(localArr) || !localArr.length) return remoteArr;
             const map = new Map();
             localArr.forEach(s => map.set(String(s.uniId), s));
-            remoteArr.forEach(s => { const k = String(s.uniId); map.set(k, smartMergeStudentRecord(map.get(k), s)); });
+            remoteArr.forEach(s => {
+                if (!s || s.uniId === undefined || s.uniId === null) return;
+                const k = String(s.uniId);
+                map.set(k, smartMergeStudentRecord(map.get(k), s));
+            });
             return Array.from(map.values()).sort((a, b) => (parseInt(a.uniId, 10) || 99999) - (parseInt(b.uniId, 10) || 99999));
         }
         function mergeLedgerArrays(localArr, remoteArr, keyField) {
@@ -1346,6 +1370,7 @@
                 } else if (students.length) syncAndSaveData(false);
             }).catch(() => {});
             fetchPersonalLedgerFromFirebase();
+            fetchAllStudentDocsInBackground();
         }
         function loadStudentsFromBigDBInBackground() {
             openBuddhaBigDB().then(db => {
@@ -1512,7 +1537,7 @@
                 fetchFromFirebase();
             }
             setTimeout(check15DayBackupReminder, 1500);
-            try { history.pushState({ appOpen: true }, ''); } catch (e) {}
+            try { history.replaceState({ blRoot: true }, ''); } catch (e) {}
         }
 
         document.addEventListener('click', e => {
@@ -1521,10 +1546,10 @@
             if (!drop.contains(e.target) && (!btn || !btn.contains(e.target))) drop.classList.add('hidden');
         });
         window.addEventListener('popstate', () => {
+            if (_ignoreNextPopstate) { _ignoreNextPopstate = false; return; }
             const ids = ['customPromiseModal','zoomModal','cropModal','invoiceModal','idCardModal','renewModal','profileModal','reminderModal','promiseDefaulterModal','collectionBreakdownModal','myCollectionModal','vacantModal','birthdayModal','expenseModal','logoModal','founderModal','cloudModal'];
-            for (const id of ids) { const el = document.getElementById(id); if (el && !el.classList.contains('hidden')) { el.classList.add('hidden'); try { history.pushState({ appOpen: true }, ''); } catch (e) {} return; } }
-            const fb = document.getElementById('admissionFormBox'); if (fb && !fb.classList.contains('hidden')) fb.classList.add('hidden');
-            try { history.pushState({ appOpen: true }, ''); } catch (e) {}
+            for (const id of ids) { const el = document.getElementById(id); if (el && !el.classList.contains('hidden')) { el.classList.add('hidden'); return; } }
+            const fb = document.getElementById('admissionFormBox'); if (fb && !fb.classList.contains('hidden')) { fb.classList.add('hidden'); return; }
         });
         function _bootApp() {
             if (libraryLogo) applyLogoToUi(libraryLogo);
@@ -1535,17 +1560,18 @@
         window.onload = _bootApp;
 
         // ================= 4. ADMISSION / 3-STEP PROTECTED EDIT & MEDIA STUDIO =================
+        function _isEditModeActive() { return document.getElementById('editIndex').value !== ""; }
         function onLockerInputChanged() {
             const l = cleanResNum(document.getElementById('lockerNo').value);
             document.getElementById('lockerMonthlyCheck').checked = (l !== "");
-            if (document.getElementById('editIndex').value === "") document.getElementById('lockerSecurityCheck').checked = (l !== "");
-            recalcAdmissionBill();
+            if (!_isEditModeActive()) document.getElementById('lockerSecurityCheck').checked = (l !== "");
+            recalcAdmissionBill(_isEditModeActive());
         }
-        function onLockerCheckboxToggled() { if (!document.getElementById('lockerMonthlyCheck').checked) document.getElementById('lockerSecurityCheck').checked = false; recalcAdmissionBill(); }
+        function onLockerCheckboxToggled() { if (!document.getElementById('lockerMonthlyCheck').checked) document.getElementById('lockerSecurityCheck').checked = false; recalcAdmissionBill(_isEditModeActive()); }
         function update28DayValidity() {
             const st = document.getElementById('cycleStartDate').value; if (!st) return;
             document.getElementById('validUpto').value = addExact28DayMonths(st, parseInt(document.getElementById('durationMonths').value, 10) || 1);
-            recalcAdmissionBill();
+            recalcAdmissionBill(_isEditModeActive());
         }
         function recalcAdmissionBill(preserveEnteredPaid) {
             const sel = document.getElementById('shiftPlan'), rate = parseFloat(sel.options[sel.selectedIndex].getAttribute('data-rate')) || 300;
@@ -1572,6 +1598,7 @@
         function toggleAdmissionForm() {
             const box = document.getElementById('admissionFormBox'); box.classList.toggle('hidden');
             if (!box.classList.contains('hidden')) {
+                pushViewState();
                 document.getElementById('studentForm').reset(); document.getElementById('editIndex').value = '';
                 document.getElementById('formHeading').innerText = "📝 New Student Admission Form (28-Day Cycle)";
                 document.getElementById('uniId').value = getNextAvailableId();
@@ -1626,7 +1653,8 @@
                     c.width = c.height = 720; g.classList.add('hidden'); t.innerText = "🆔 डॉक्यूमेंट को सीधा (Rotate) और सेट करें";
                     mediaAdjustState.baseScale = Math.min(680 / img.width, 680 / img.height); mediaAdjustState.offsetY = 0;
                 }
-                document.getElementById('cropZoomSlider').value = 1; renderMediaAdjustCanvas(); document.getElementById('cropModal').classList.remove('hidden');
+                document.getElementById('cropZoomSlider').value = 1; renderMediaAdjustCanvas();
+                pushViewState(); document.getElementById('cropModal').classList.remove('hidden');
             };
             img.src = url;
         }
@@ -1653,12 +1681,9 @@
                 tc.getContext('2d').drawImage(c, 0, 0, 160, 160);
                 tempUploads.photoThumb = tc.toDataURL('image/jpeg', 0.68); tempUploads.dirty = true;
 
-                const fc = document.createElement('canvas'), img = mediaAdjustState.img, rot = Math.abs(mediaAdjustState.rotation % 180) === 90;
-                let w = img.width, h = img.height, maxD = 650;
-                if (w > h && w > maxD) { h *= maxD / w; w = maxD; } else if (h > maxD) { w *= maxD / h; h = maxD; }
-                fc.width = rot ? h : w; fc.height = rot ? w : h;
-                const fctx = fc.getContext('2d'); fctx.translate(fc.width / 2, fc.height / 2); fctx.rotate((mediaAdjustState.rotation * Math.PI) / 180); fctx.drawImage(img, -w / 2, -h / 2, w, h);
-                tempUploads.photoFull = fc.toDataURL('image/jpeg', 0.74);
+                const fc = document.createElement('canvas'); fc.width = fc.height = 600;
+                fc.getContext('2d').drawImage(c, 0, 0, 600, 600);
+                tempUploads.photoFull = fc.toDataURL('image/jpeg', 0.76);
                 document.getElementById('previewImg-student').src = tempUploads.photoThumb; document.getElementById('previewWrap-student').classList.remove('hidden');
             } else if (t === 'front' || t === 'back') {
                 const u = c.toDataURL('image/jpeg', 0.75); tempUploads.dirty = true;
@@ -1848,6 +1873,7 @@
             });
             ['studentPhotoInput', 'docFrontInput', 'docBackInput'].forEach(id => document.getElementById(id).value = '');
             updateDobAgeDisplay();
+            pushViewState();
             document.getElementById('admissionFormBox').classList.remove('hidden');
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -2164,7 +2190,7 @@
                     </div>
                     <button type="button" id="duesScrollTopBtn" onclick="document.getElementById('duesTrackerScrollArea').scrollTo({top:0,behavior:'smooth'})" class="hidden absolute bottom-4 right-4 z-30 bg-red-900 hover:bg-red-800 text-white px-3.5 py-2 rounded-full shadow-xl font-extrabold text-xs border-2 border-yellow-300">⬆️ Top</button>
                 </div>`;
-            modal.classList.remove('hidden');
+            pushViewState(); modal.classList.remove('hidden');
             renderDuesTrackerBody();
         }
 
@@ -2289,7 +2315,7 @@
             document.getElementById('cpPayMode').value = 'Cash';
             const sb = document.getElementById('cpSplitBox'); if (sb) sb.classList.add('hidden');
             ['cpCashAmt', 'cpOnlineAmt'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-            document.getElementById('customPromiseModal').classList.remove('hidden');
+            pushViewState(); document.getElementById('customPromiseModal').classList.remove('hidden');
         }
         function submitCustomPromiseModal() {
             const index = getStudentIdxById(_promisePopupUid); if (index === -1) return;
@@ -2328,7 +2354,7 @@
             }));
             _colModalRows.sort((a, b) => (b.p.date || '').localeCompare(a.p.date || ''));
             renderFilteredCollectionBreakdown();
-            document.getElementById('collectionBreakdownModal').classList.remove('hidden');
+            pushViewState(); document.getElementById('collectionBreakdownModal').classList.remove('hidden');
         }
         function setColModalMode(m) { _colModalMode = (_colModalMode === m && m !== 'All') ? 'All' : m; renderFilteredCollectionBreakdown(); }
         function setColModalGender(g) { _colModalGender = (_colModalGender === g && g !== 'All') ? 'All' : g; renderFilteredCollectionBreakdown(); }
@@ -2369,11 +2395,18 @@
             const no = parseFloat(prompt(`📱 Online / UPI Amount (₹):`, getPaymentSplit(p).online)); if (isNaN(no) || no < 0) return;
             p.date = nd.trim(); p.cashAmt = nc; p.onlineAmt = no; p.amount = nc + no;
             p.mode = (nc > 0 && no > 0) ? `Split (Cash: ₹${nc} + Online: ₹${no})` : (nc > 0 ? 'Cash' : 'Online / UPI');
+            const billTot = parseFloat(p.totalBill) || p.amount;
+            p.dueAfter = Math.max(0, billTot - p.amount);
+            if (pIdx === s.paymentHistory.length - 1) {
+                s.paidNow = p.amount;
+                s.remainingDue = p.dueAfter;
+                if (s.remainingDue === 0) s.promiseDate = '';
+            }
             syncStudentPaymentToPersonalIncome(s, p); syncAndSaveData(false); renderStudentList(); openCollectionBreakdownModal(lastBreakdownPeriod);
-            alert("✅ Payment, Bill & Personal Income updated!");
+            alert("✅ Payment, Bill, Due & Personal Income updated!");
         }
 
-        function openVacantModal() { document.getElementById('vacantModal').classList.remove('hidden'); renderVacantGrid('seat'); }
+        function openVacantModal() { pushViewState(); document.getElementById('vacantModal').classList.remove('hidden'); renderVacantGrid('seat'); }
         function closeVacantModal() { document.getElementById('vacantModal').classList.add('hidden'); }
         function renderVacantGrid(type) {
             ['seat', 'chair', 'locker'].forEach(t => document.getElementById(`vTab-${t}`).className = t === type ? "px-3 py-1.5 rounded-lg text-xs font-extrabold theme-maroon text-white" : "px-3 py-1.5 rounded-lg text-xs font-extrabold bg-slate-200 text-slate-700");
@@ -2389,7 +2422,7 @@
             }
         }
 
-        function openMyCollectionModal() { myColFilterMode = 'All'; myColSearchQuery = ''; renderMyCollectionFiltered(); document.getElementById('myCollectionModal').classList.remove('hidden'); }
+        function openMyCollectionModal() { myColFilterMode = 'All'; myColSearchQuery = ''; renderMyCollectionFiltered(); pushViewState(); document.getElementById('myCollectionModal').classList.remove('hidden'); }
         function setMyColMode(m) { myColFilterMode = (myColFilterMode === m && m !== 'All') ? 'All' : m; renderMyCollectionFiltered(); }
         function onMyColSearch(v) { myColSearchQuery = (v || '').trim(); renderMyCollectionFiltered(); const i = document.getElementById('myColInnerSearch'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
         function renderMyCollectionFiltered() {
@@ -2430,7 +2463,8 @@
                 b.onclick = () => { const i = getStudentIdxById(_activeIdCardUid); if (i === -1) return; const st = students[i], nt = prompt(`⏱️ Enter custom timing:`, cleanShiftName(st.shiftPlan)); if (nt && nt.trim()) { st.shiftPlan = nt.trim(); document.getElementById('idCardShift').innerText = cleanShiftName(st.shiftPlan); syncAndSaveData(false); renderStudentList(); } };
                 bar.insertBefore(b, bar.lastElementChild);
             }
-            document.getElementById('idCardModal').setAttribute('data-student-id', s.uniId); bar.classList.remove('hidden'); document.getElementById('idCardModal').classList.remove('hidden');
+            document.getElementById('idCardModal').setAttribute('data-student-id', s.uniId); bar.classList.remove('hidden');
+            pushViewState(); document.getElementById('idCardModal').classList.remove('hidden');
         }
         function toggleIdCardBtns() { document.getElementById('idCardBtnBar').classList.toggle('hidden'); document.getElementById('idCardHint').classList.toggle('hidden'); }
         function closeIdCardModal() { document.getElementById('idCardModal').classList.add('hidden'); }
@@ -2474,7 +2508,8 @@
             const totM = (s.paymentHistory || []).reduce((sum, p) => sum + (parseInt(p.months, 10) || 1), 0);
             const tDays = s.admissionDate ? Math.floor((new Date() - new Date(s.admissionDate)) / 86400000) : 0;
             document.getElementById('renewBonusWrap').classList.toggle('hidden', !(totM >= 5 || tDays >= 160));
-            recalcRenewalDates(); recalcRenewalBill(false); document.getElementById('renewModal').classList.remove('hidden');
+            recalcRenewalDates(); recalcRenewalBill(false);
+            pushViewState(); document.getElementById('renewModal').classList.remove('hidden');
         }
         function closeRenewModal() { document.getElementById('renewModal').classList.add('hidden'); }
         function recalcRenewalDates() {
@@ -2515,7 +2550,9 @@
             s.lockerNo = hasL ? cleanResNum(document.getElementById('renewLockerNo').value) : '';
             s.keyNo = hasL ? cleanKeyVal(document.getElementById('renewKeyNo').value) : '';
             if (document.getElementById('renewLockerSecCheck').checked) s.lockerSecurityPaid = (parseFloat(s.lockerSecurityPaid) || 0) + LOCKER_SECURITY_DEPOSIT;
-            s.cycleStartDate = startD; s.validUpto = newValid; s.remainingDue = (parseFloat(s.remainingDue) || 0) + newDue;
+            s.cycleStartDate = startD; s.validUpto = newValid;
+            s.totalBill = billAmt; s.paidNow = paidAmt;
+            s.remainingDue = (parseFloat(s.remainingDue) || 0) + newDue;
             if (s.remainingDue === 0) s.promiseDate = ''; else if (pD) s.promiseDate = pD;
 
             const rp = { invNo: "BL-" + Date.now().toString().slice(-6), date: billD, startDate: startD, endDate: newValid, amount: paidAmt, cashAmt: sp.cashAmt, onlineAmt: sp.onlineAmt, totalBill: billAmt, admissionFee: 0, lockerRent: hasL ? LOCKER_MONTHLY_FEE * months : 0, lockerSecurity: document.getElementById('renewLockerSecCheck').checked ? LOCKER_SECURITY_DEPOSIT : 0, dueAfter: s.remainingDue, isGst: document.getElementById('renewGstCheck').checked, months, shiftAtTime: newShift, mode: sp.mode, period: `${formatDisplayDate(startD)} to ${formatDisplayDate(newValid)} (${months}M)`, type: `Renewal (${months}M)` };
@@ -2562,7 +2599,7 @@
                 const eb = document.createElement('button'); eb.id = 'editInvoiceInsideBtn'; eb.type = 'button'; eb.className = 'bg-amber-400 hover:bg-amber-300 text-black px-5 py-2.5 rounded-xl text-xs font-extrabold shadow-lg'; eb.innerText = '✏️ Edit Bill';
                 eb.onclick = editActiveInvoiceFromModal; bar.insertBefore(eb, bar.firstChild);
             }
-            document.getElementById('invoiceModal').classList.remove('hidden');
+            pushViewState(); document.getElementById('invoiceModal').classList.remove('hidden');
         }
         function closeInvoiceModal() { document.getElementById('invoiceModal').classList.add('hidden'); }
         async function shareInvoiceAsImage() {
@@ -2615,10 +2652,12 @@
             const index = getStudentIdxById(uid); if (index === -1) return;
             const s = students[index], cached = studentDocsCache[String(s.uniId)] || {};
             _renderProfileContent(s, cached);
-            document.getElementById('profileModal').classList.remove('hidden');
-            const doc = await fetchSingleStudentDoc(s.uniId);
-            if (doc && (doc.aadhaarFront || doc.aadhaarBack || doc.photoFull) && !document.getElementById('profileModal').classList.contains('hidden')) {
-                _renderProfileContent(s, doc);
+            pushViewState(); document.getElementById('profileModal').classList.remove('hidden');
+            if (!cached.aadhaarFront || !cached.aadhaarBack || !cached.photoFull) {
+                const doc = await fetchSingleStudentDoc(s.uniId);
+                if (doc && (doc.aadhaarFront || doc.aadhaarBack || doc.photoFull) && !document.getElementById('profileModal').classList.contains('hidden')) {
+                    _renderProfileContent(s, doc);
+                }
             }
         }
         function _renderProfileContent(s, doc) {
@@ -2660,7 +2699,7 @@
         function buildAndShowPersonalIncomeModal() {
             const m = document.getElementById('expenseModal'), today = new Date().toISOString().split('T')[0];
             m.innerHTML = `<div class="bg-white w-full max-w-4xl rounded-2xl shadow-2xl border-2 border-slate-300 overflow-hidden my-auto max-h-[94vh] flex flex-col fade-in"><div class="theme-maroon text-white p-3.5 flex flex-wrap justify-between items-center gap-2"><div><h3 class="text-base sm:text-lg font-extrabold">💼 Personal Income & Expense Ledger</h3><p class="text-[11px] text-slate-200">Full FY & Month-Wise Accounting</p></div><div class="flex flex-wrap items-center gap-1.5"><button type="button" onclick="changeAppPin()" class="bg-white/15 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold">🔑 PIN</button><button type="button" onclick="logoutPersonalIncomeLedger()" class="bg-amber-400 text-slate-950 px-3 py-1.5 rounded-xl text-[11px] font-black">🔒 Logout</button><button type="button" onclick="document.getElementById('expenseModal').classList.add('hidden')" class="bg-red-700 text-white px-3 py-1.5 rounded-xl text-xs font-extrabold">✖ Close</button></div></div><div class="p-3.5 overflow-y-auto space-y-3"><div id="personalLedgerStatsBox"></div><div class="grid grid-cols-2 gap-2"><button type="button" id="pLedTab-income" onclick="switchPersonalLedgerTab('income')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold">💰 Income Entries</button><button type="button" id="pLedTab-expense" onclick="switchPersonalLedgerTab('expense')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold">📉 Expense Entries</button></div><form onsubmit="savePersonalLedgerEntry(event)" class="bg-slate-50 border border-slate-300 p-3 rounded-xl grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs"><input type="hidden" id="pLedEditIdx" value=""><div class="sm:col-span-2"><label id="pLedSourceLabel" class="block font-extrabold mb-0.5">Received From / Source *</label><input type="text" id="pLedSource" required class="w-full border p-2 rounded-lg font-bold bg-white"></div><div class="sm:col-span-2"><label class="block font-extrabold mb-0.5">Description *</label><input type="text" id="pLedDesc" required class="w-full border p-2 rounded-lg bg-white"></div><div><label class="block font-extrabold text-emerald-800 mb-0.5">Amount (₹) *</label><input type="number" id="pLedAmount" required min="1" class="w-full border p-2 rounded-lg font-extrabold bg-white"></div><div><label class="block font-extrabold mb-0.5">Mode</label><select id="pLedMode" class="w-full border p-2 rounded-lg font-bold bg-white"><option value="Cash">💵 Cash</option><option value="Online / UPI">📱 Online / UPI</option><option value="Bank Transfer">🏦 Bank</option></select></div><div class="sm:col-span-2"><label class="block font-extrabold text-purple-900 mb-0.5">Date *</label><input type="date" id="pLedDate" required value="${today}" class="w-full border p-2 rounded-lg font-bold bg-white"></div><div class="sm:col-span-4 flex items-end justify-end gap-2"><button type="button" id="pLedCancelEditBtn" onclick="resetPersonalLedgerForm()" class="hidden bg-slate-300 px-3 py-2 rounded-lg font-extrabold">Cancel</button><button type="submit" id="pLedSubmitBtn" class="bg-emerald-700 text-white px-5 py-2 rounded-lg font-extrabold shadow">💾 Save Income</button></div></form><div class="overflow-x-auto border rounded-xl"><table class="w-full text-left text-xs"><thead class="bg-slate-800 text-white font-extrabold"><tr><th class="p-2">No</th><th class="p-2">Date</th><th class="p-2">Month</th><th class="p-2" id="pLedPartyHeader">Source</th><th class="p-2">Description</th><th class="p-2">Mode</th><th class="p-2 text-right">Amount</th><th class="p-2 text-center">Action</th></tr></thead><tbody id="personalLedgerTableBody"></tbody></table></div></div></div>`;
-            m.classList.remove('hidden'); renderPersonalIncomeLedger();
+            pushViewState(); m.classList.remove('hidden'); renderPersonalIncomeLedger();
         }
         function savePersonalLedgerEntry(e) {
             e.preventDefault();
@@ -2769,7 +2808,7 @@
             const gc = document.getElementById('reminderGuardianCall');
             if (s.guardianMobile) { gc.innerHTML = `🏠 Guardian: <a href="tel:${s.guardianMobile}" class="underline text-indigo-800">📞 ${s.guardianMobile}</a>`; gc.classList.remove('hidden'); } else gc.classList.add('hidden');
             const upd = () => { const r = s.reminderStats; document.getElementById('reminderStatsBadge').innerText = `📊 Total Sent: ${(r.wa||0)+(r.sms||0)+(r.mail||0)} (WA:${r.wa||0} | SMS:${r.sms||0} | Mail:${r.mail||0})`; };
-            upd(); document.getElementById('reminderModal').classList.remove('hidden');
+            upd(); pushViewState(); document.getElementById('reminderModal').classList.remove('hidden');
             const hi = await toHindiName(s.fullName);
             document.getElementById('reminderTextBox').value = due > 0
                 ? `प्रिय ${hi} (ID: ${s.uniId}), नमस्ते 🙏\nआशा है आपकी पढ़ाई अच्छी चल रही होगी। बुद्धा लाइब्रेरी में आपकी फीस का ₹${due} काफी दिनों से बकाया चल रहा है${exp ? ` (वैधता ${formatDisplayDate(s.validUpto)} को पूरी हो चुकी है)` : ''}${s.promiseDate ? ` और आपका वादा ${formatDisplayDate(s.promiseDate)} का था` : ''}। लाइब्रेरी की व्यवस्था सुचारू रखने में आपका सहयोग बहुत ज़रूरी है—कृपया आज ही बकाया राशि जमा कर दें। आभारी रहेंगे! 🙏\n- बुद्धा लाइब्रेरी (7050668855)`
@@ -2781,12 +2820,12 @@
         async function openBirthdayModal() {
             const t = new Date().toISOString().split('T')[0], yr = t.slice(0, 4), md = t.slice(5), box = document.getElementById('birthdayListContainer'); box.innerHTML = '';
             const list = students.filter(s => s.dob && s.dob.slice(5) === md);
-            if (!list.length) { box.innerHTML = `<div class="p-6 text-center text-slate-500 font-bold">🎂 No birthdays today.</div>`; document.getElementById('birthdayModal').classList.remove('hidden'); return; }
+            if (!list.length) { box.innerHTML = `<div class="p-6 text-center text-slate-500 font-bold">🎂 No birthdays today.</div>`; pushViewState(); document.getElementById('birthdayModal').classList.remove('hidden'); return; }
             for (const s of list) {
                 const w = s.lastBdayWishYear === yr, hi = await toHindiName(s.fullName), av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
                 box.innerHTML += `<div class="p-3 rounded-xl border flex items-center justify-between gap-2 ${w?'bg-emerald-50 border-emerald-300':'bg-pink-50 border-pink-200'}"><div class="flex items-center gap-2.5"><img src="${av}" class="w-11 h-11 rounded-lg face-focus-thumb"><div><span class="bg-pink-600 text-white text-[10px] font-extrabold px-2 rounded">ID: ${s.uniId}</span><h4 class="font-extrabold text-xs mt-0.5">${hi}</h4><p class="text-[11px] font-bold">📞 ${s.mobile}</p></div></div><button onclick="sendHindiBirthdayWishById(${s.uniId})" class="bg-pink-600 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold">${w?'✅ Sent Again':'🎂 Wish (WA)'}</button></div>`;
             }
-            document.getElementById('birthdayModal').classList.remove('hidden');
+            pushViewState(); document.getElementById('birthdayModal').classList.remove('hidden');
         }
         async function sendHindiBirthdayWishById(uid) {
             const idx = getStudentIdxById(uid); if (idx === -1) return;
@@ -2803,10 +2842,10 @@
                 if (doc && doc.photoFull && !document.getElementById('zoomModal').classList.contains('hidden')) document.getElementById('zoomModalImg').src = doc.photoFull;
             }
         }
-        function zoomHdImage(src, title) { if (!src) return; zoomModalRotation = 0; const img = document.getElementById('zoomModalImg'); img.src = src; img.style.transform = 'rotate(0deg)'; document.getElementById('zoomModalTitle').innerText = title || 'Full HD View'; document.getElementById('zoomModal').classList.remove('hidden'); }
+        function zoomHdImage(src, title) { if (!src) return; zoomModalRotation = 0; const img = document.getElementById('zoomModalImg'); img.src = src; img.style.transform = 'rotate(0deg)'; document.getElementById('zoomModalTitle').innerText = title || 'Full HD View'; pushViewState(); document.getElementById('zoomModal').classList.remove('hidden'); }
         function rotateZoomedModalImage() { zoomModalRotation = (zoomModalRotation + 90) % 360; document.getElementById('zoomModalImg').style.transform = `rotate(${zoomModalRotation}deg)`; }
         function closeZoomModal() { document.getElementById('zoomModal').classList.add('hidden'); }
-        function openLogoModal() { document.getElementById('logoModal').classList.remove('hidden'); }
+        function openLogoModal() { pushViewState(); document.getElementById('logoModal').classList.remove('hidden'); }
         function uploadLibraryLogo(inp) {
             if (!inp.files || !inp.files[0]) return;
             const r = new FileReader(); r.onload = e => {
@@ -2822,9 +2861,9 @@
             const img = document.getElementById('headerLogoImg'); if (img) { img.src = src; img.classList.remove('hidden'); document.getElementById('headerLogoEmoji').classList.add('hidden'); }
             ['dynamicFavicon', 'dynamicAppleIcon'].forEach(id => { const el = document.getElementById(id); if (el) el.href = src; });
         }
-        function openFounderModal() { document.getElementById('founderModal').classList.remove('hidden'); }
+        function openFounderModal() { pushViewState(); document.getElementById('founderModal').classList.remove('hidden'); }
         function applyFounderPhotoToUi(src) { const i = document.getElementById('headerFounderImg'); if (i) { i.src = src; i.classList.remove('hidden'); document.getElementById('headerFounderEmoji').classList.add('hidden'); } }
-        function openCloudSyncModal() { document.getElementById('firebaseUrlInput').value = firebaseDbUrl; document.getElementById('cloudModal').classList.remove('hidden'); }
+        function openCloudSyncModal() { document.getElementById('firebaseUrlInput').value = firebaseDbUrl; pushViewState(); document.getElementById('cloudModal').classList.remove('hidden'); }
         function saveCloudUrl() {
             firebaseDbUrl = document.getElementById('firebaseUrlInput').value.trim(); localStorage.setItem('buddha_library_firebase_url', firebaseDbUrl);
             document.getElementById('cloudModal').classList.add('hidden');
@@ -2851,11 +2890,16 @@
                     try {
                         const d = JSON.parse(ev.target.result);
                         const backupList = Array.isArray(d) ? d : (d && Array.isArray(d.students) ? d.students : []);
+                        if (!backupList.length && (!d || (!Array.isArray(d.personalIncomes) && !Array.isArray(d.expenses)))) {
+                            alert("❌ बैकअप फाइल में कोई डेटा नहीं मिला!");
+                            return;
+                        }
                         const liveMap = new Map(students.map(st => [String(st.uniId), st]));
                         const docsToRestore = {};
                         let restoredDocsCount = 0;
 
                         backupList.forEach(oldSt => {
+                            if (!oldSt || oldSt.uniId === undefined || oldSt.uniId === null) return;
                             const k = String(oldSt.uniId);
                             const liveSt = liveMap.get(k);
                             const hasDocs = (oldSt.aadhaarFront && oldSt.aadhaarFront.length > 30) ||
@@ -2898,7 +2942,7 @@
                         await syncAndSaveData(false);
                         syncPersonalLedgerToFirebase();
                         renderStudentList();
-                        alert(`✅ यूनिवर्सल रीस्टोर पूरा!\n• कुल बच्चे: ${students.length}\n• आधार/फोटो रिकवर: ${restoredDocsCount} बच्चों के\n• नाम, मोबाइल, DOB, पता, फीस और Promise Date सभी सुरक्षित व सिंक हो गए!`);
+                        alert(`✅ सुरक्षित रीस्टोर पूरा!\n• कुल बच्चे: ${students.length}\n• दस्तावेज़ रिकवर: ${restoredDocsCount} बच्चों के\n• नाम, मोबाइल, DOB, पता, फीस और Promise Date सभी सुरक्षित व सिंक हो गए!`);
                     } catch (err) { alert("❌ Invalid Backup File!"); }
                 };
             }; inp.click();
