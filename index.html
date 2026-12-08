@@ -1054,8 +1054,10 @@
                     expiresAt: Date.now() + ((parseInt(data.expiresIn, 10) || 3600) * 1000)
                 };
                 localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
-                document.getElementById('firebaseAuthPassword').value = '';
-                document.getElementById('firebaseAuthModal').classList.add('hidden');
+              const pwEl = document.getElementById('firebaseAuthPassword') || document.getElementById('fbAuthPassword');
+            if (pwEl) pwEl.value = '';
+            const authMod = document.getElementById('firebaseAuthModal');
+            if (authMod) authMod.classList.add('hidden');
                 if (firebaseDbUrl) {
                     fetchFromFirebase();
                     syncPersonalLedgerToFirebase();
