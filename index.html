@@ -46,13 +46,38 @@
         @media print {
             @page { size: A4 portrait; margin: 8mm; }
             html, body { background: #ffffff !important; margin: 0 !important; padding: 0 !important; height: auto !important; overflow: visible !important; }
-            #mainApp, #pinModal, .no-print { display: none !important; }
+            #mainApp, #pinModal, #firebaseAuthModal, .no-print { display: none !important; }
             #invoiceModal { position: static !important; display: block !important; background: transparent !important; padding: 0 !important; overflow: visible !important; }
             #invoiceCaptureBox { box-shadow: none !important; border: 1.5px solid #1e293b !important; width: 100% !important; max-width: 100% !important; margin: 0 auto !important; padding: 14px !important; page-break-inside: avoid !important; break-inside: avoid !important; }
         }
     </style>
 </head>
 <body class="min-h-screen pb-12">
+
+    <!-- Firebase Auth Login Modal (Email/Password for Realtime Database Security Rules) -->
+    <div id="firebaseAuthModal" class="fixed inset-0 bg-slate-950 bg-opacity-95 z-50 flex items-center justify-center p-4 hidden no-print">
+        <div class="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-sm border-t-4 theme-border fade-in">
+            <div class="text-center mb-4">
+                <div class="w-12 h-12 mx-auto mb-2 rounded-full theme-maroon text-white flex items-center justify-center text-xl shadow-md">🔐</div>
+                <h2 class="text-base font-extrabold theme-maroon-text">FIREBASE CLOUD LOGIN</h2>
+                <p class="text-[11px] text-slate-500 mt-0.5">डेटाबेस को सुरक्षित रखने के लिए एक बार लॉगिन करें (Chrome में पासवर्ड सेव रखें)</p>
+            </div>
+            <form id="firebaseAuthForm" onsubmit="submitFirebaseEmailLogin(event)" class="space-y-3 text-xs">
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">📧 Firebase User Email</label>
+                    <input type="email" id="fbAuthEmail" required autocomplete="username" class="w-full border border-slate-300 p-2.5 rounded-xl font-bold text-slate-800" placeholder="founderpintusingh@...">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">🔑 Password</label>
+                    <input type="password" id="fbAuthPassword" required autocomplete="current-password" class="w-full border border-slate-300 p-2.5 rounded-xl font-bold text-slate-800" placeholder="Enter your Firebase password">
+                </div>
+                <p id="fbAuthErrorMsg" class="text-red-600 text-[11px] font-bold hidden"></p>
+                <button type="submit" id="fbAuthSubmitBtn" class="w-full theme-maroon text-white py-2.5 rounded-xl font-extrabold shadow-md hover:opacity-95 transition">
+                    ☁️ Login & Connect Database
+                </button>
+            </form>
+        </div>
+    </div>
 
     <!-- 1. Security PIN Lock Modal (Default: 7050 or 2026) -->
     <div id="pinModal" class="fixed inset-0 bg-slate-900 bg-opacity-90 z-50 flex items-center justify-center p-4 no-print">
@@ -85,6 +110,7 @@
                 <button onclick="openLogoModal(); toggleHeaderMenu();" class="w-full text-left px-4 py-2.5 hover:bg-slate-100 flex items-center gap-2">🖼️ Set Official Library Logo</button>
                 <button onclick="openFounderModal(); toggleHeaderMenu();" class="w-full text-left px-4 py-2.5 hover:bg-amber-50 text-amber-900 flex items-center gap-2">👔 Set Founder HD Photo (Pintu Ji)</button>
                 <button onclick="openCloudSyncModal(); toggleHeaderMenu();" class="w-full text-left px-4 py-2.5 hover:bg-slate-100 flex items-center gap-2">☁️ Firebase Cloud Sync <span id="menuSyncText" class="text-[10px] text-slate-400 ml-auto">(Offline)</span></button>
+                <button onclick="openFirebaseAuthModal(); toggleHeaderMenu();" class="w-full text-left px-4 py-2.5 hover:bg-indigo-50 text-indigo-800 flex items-center gap-2">🔐 Firebase Account Login</button>
                 <button onclick="exportDriveBackup(); toggleHeaderMenu();" class="w-full text-left px-4 py-2.5 hover:bg-slate-100 flex items-center gap-2">💾 Download JSON Backup</button>
                 <button onclick="triggerRestore(); toggleHeaderMenu();" class="w-full text-left px-4 py-2.5 hover:bg-slate-100 flex items-center gap-2">📂 Restore JSON Backup</button>
                 <button onclick="exportExcelCsv(); toggleHeaderMenu();" class="w-full text-left px-4 py-2.5 hover:bg-slate-100 flex items-center gap-2">📊 Export Excel Sheet (CSV)</button>
@@ -979,12 +1005,132 @@
         </div>
     </div>
 
-<!-- ================= UNIFIED CLEAN ENGINE v3.3 FINAL (BUDDHA LIBRARY) ================= -->
+<!-- ================= UNIFIED CLEAN ENGINE v3.3 FINAL + FIREBASE AUTH (BUDDHA LIBRARY) ================= -->
     <script>
         const TOTAL_SEATS = 250, TOTAL_CHAIRS = 250, TOTAL_LOCKERS = 90;
         const ADMISSION_ONE_TIME_FEE = 200, LOCKER_MONTHLY_FEE = 50, LOCKER_SECURITY_DEPOSIT = 200;
         const ADMIN_MOBILE = "7050668855", LIBRARY_GSTIN = "10IMAPS7440N1ZQ", HSN_SAC_CODE = "999299";
         const _DEF_PIN_B64 = "NzA1MA==", _MSTR_PIN_B64 = "MjAyNg==";
+
+        // Firebase Web API Key for Email/Password REST Auth (so auth != null rules work smoothly)
+        const FIREBASE_WEB_API_KEY = "AIzaSyC60o7NU7SDIIK6qVRAtu4lQdRzcr1ca4";
+        let _fbAuthSession = null;
+        try { _fbAuthSession = JSON.parse(localStorage.getItem('buddha_fb_auth_session') || 'null'); } catch(e) { _fbAuthSession = null; }
+
+        function openFirebaseAuthModal() {
+            const emEl = document.getElementById('fbAuthEmail');
+            const errEl = document.getElementById('fbAuthErrorMsg');
+            if (errEl) errEl.classList.add('hidden');
+            if (emEl && !emEl.value && _fbAuthSession && _fbAuthSession.email) {
+                emEl.value = _fbAuthSession.email;
+            }
+            pushViewState();
+            document.getElementById('firebaseAuthModal').classList.remove('hidden');
+        }
+
+        async function submitFirebaseEmailLogin(e) {
+            e.preventDefault();
+            const email = (document.getElementById('fbAuthEmail').value || '').trim();
+            const password = document.getElementById('fbAuthPassword').value || '';
+            const errEl = document.getElementById('fbAuthErrorMsg');
+            const btn = document.getElementById('fbAuthSubmitBtn');
+            if (errEl) errEl.classList.add('hidden');
+            btn.disabled = true;
+            btn.innerText = "⏳ Logging in...";
+            try {
+                const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password, returnSecureToken: true })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.idToken) {
+                    throw new Error((data && data.error && data.error.message) ? data.error.message : 'Login failed');
+                }
+                _fbAuthSession = {
+                    email: data.email || email,
+                    idToken: data.idToken,
+                    refreshToken: data.refreshToken || '',
+                    expiresAt: Date.now() + ((parseInt(data.expiresIn, 10) || 3600) * 1000)
+                };
+                localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
+                document.getElementById('firebaseAuthPassword').value = '';
+                document.getElementById('firebaseAuthModal').classList.add('hidden');
+                if (firebaseDbUrl) {
+                    fetchFromFirebase();
+                    syncPersonalLedgerToFirebase();
+                }
+            } catch (err) {
+                if (errEl) {
+                    errEl.innerText = "❌ लॉगिन विफल: ईमेल या पासवर्ड जांचें (" + err.message + ")";
+                    errEl.classList.remove('hidden');
+                }
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "☁️ Login & Connect Database";
+            }
+        }
+
+        async function _refreshFbIdTokenIfNeeded() {
+            if (!_fbAuthSession) return null;
+            if (_fbAuthSession.idToken && _fbAuthSession.expiresAt && (Date.now() < _fbAuthSession.expiresAt - 120000)) {
+                return _fbAuthSession.idToken;
+            }
+            if (!_fbAuthSession.refreshToken) return _fbAuthSession.idToken || null;
+            try {
+                const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: _fbAuthSession.refreshToken });
+                const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: body.toString()
+                });
+                const d = await res.json();
+                if (res.ok && d.id_token) {
+                    _fbAuthSession.idToken = d.id_token;
+                    if (d.refresh_token) _fbAuthSession.refreshToken = d.refresh_token;
+                    _fbAuthSession.expiresAt = Date.now() + ((parseInt(d.expires_in, 10) || 3600) * 1000);
+                    localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
+                    return _fbAuthSession.idToken;
+                }
+            } catch (err) {}
+            return _fbAuthSession.idToken || null;
+        }
+
+        async function _ensureFirebaseAuthReady() {
+            if (!firebaseDbUrl) return true;
+            const tok = await _refreshFbIdTokenIfNeeded();
+            if (tok) return true;
+            const authMod = document.getElementById('firebaseAuthModal');
+            if (authMod && authMod.classList.contains('hidden')) {
+                const emEl = document.getElementById('fbAuthEmail');
+                if (emEl && !emEl.value && _fbAuthSession && _fbAuthSession.email) emEl.value = _fbAuthSession.email;
+                authMod.classList.remove('hidden');
+            }
+            return false;
+        }
+
+        // Automatically attach ?auth=<idToken> to Realtime Database REST requests
+        const _nativeFetch = window.fetch.bind(window);
+        window.fetch = async function(input, init) {
+            const rawUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+            if (rawUrl && (rawUrl.includes('firebaseio.com') || rawUrl.includes('firebasedatabase.app'))) {
+                const tok = await _refreshFbIdTokenIfNeeded();
+                if (!tok) {
+                    const authMod = document.getElementById('firebaseAuthModal');
+                    if (authMod && authMod.classList.contains('hidden')) {
+                        const emEl = document.getElementById('fbAuthEmail');
+                        if (emEl && !emEl.value && _fbAuthSession && _fbAuthSession.email) emEl.value = _fbAuthSession.email;
+                        authMod.classList.remove('hidden');
+                    }
+                    return new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+                }
+                const sep = rawUrl.includes('?') ? '&' : '?';
+                const authedUrl = `${rawUrl}${sep}auth=${encodeURIComponent(tok)}`;
+                if (typeof input === 'string') input = authedUrl;
+                else input = new Request(authedUrl, input);
+            }
+            return _nativeFetch(input, init);
+        };
 
         let students = [], expenses = [], personalIncomes = [], studentDocsCache = {};
         let currentTab = 'all', currentSortOrder = 'id', selectedGenderCorner = 'All', selectedShiftFilter = 'All';
@@ -1159,7 +1305,7 @@
         async function fetchSingleStudentDoc(uniId) {
             const key = String(uniId), cached = studentDocsCache[key] || {};
             if (cached.aadhaarFront && cached.aadhaarBack && cached.photoFull) return cached;
-            if (!firebaseDbUrl) return cached;
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return cached;
             try {
                 const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
                 const data = await (await fetch(`${base}student_docs/${key}.json`)).json();
@@ -1172,7 +1318,7 @@
             return cached;
         }
         async function fetchAllStudentDocsInBackground() {
-            if (!firebaseDbUrl) return;
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
             try {
                 const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
                 const res = await fetch(`${base}student_docs.json`);
@@ -1292,7 +1438,7 @@
             return Array.from(map.values());
         }
         async function uploadDocsOneByOne(docsMap) {
-            if (!firebaseDbUrl) return true;
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return true;
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/', keys = Object.keys(docsMap);
             for (let i = 0; i < keys.length; i++) {
                 const k = keys[i];
@@ -1326,7 +1472,7 @@
             if (Object.keys(studentDocsCache).length) saveDocsCacheToIDB();
             saveStudentsToBigDB(students);
             updateDashboardStats();
-            if (!firebaseDbUrl) return;
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
 
             if (_isSyncing) { _pendingSync = true; return; }
             _isSyncing = true;
@@ -1350,7 +1496,7 @@
             if (localStorage.getItem('buddha_unsynced_pending') === '1') { syncAndSaveData(true); syncPersonalLedgerToFirebase(); }
         });
         async function syncPersonalLedgerToFirebase() {
-            if (!firebaseDbUrl) return;
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
             if ((!Array.isArray(personalIncomes) || !personalIncomes.length) && (!Array.isArray(expenses) || !expenses.length)) return;
             if (_isLedgerSyncing) { _pendingLedgerSync = true; return; }
             _isLedgerSyncing = true;
@@ -1369,8 +1515,8 @@
                 if (_pendingLedgerSync) { _pendingLedgerSync = false; syncPersonalLedgerToFirebase(); }
             }
         }
-        function fetchPersonalLedgerFromFirebase() {
-            if (!firebaseDbUrl) return;
+        async function fetchPersonalLedgerFromFirebase() {
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
             fetch(base + 'personal_incomes.json').then(r => r.json()).then(d => {
                 if (Array.isArray(d) && d.length) {
@@ -1389,8 +1535,8 @@
                 } else if (expenses.length) syncPersonalLedgerToFirebase();
             }).catch(() => {});
         }
-        function fetchFromFirebase() {
-            if (!firebaseDbUrl) return;
+        async function fetchFromFirebase() {
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
             const url = (firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/') + 'library_data.json';
             fetch(url).then(r => r.json()).then(data => {
                 if (Array.isArray(data) && data.length) {
@@ -1586,7 +1732,7 @@
         window.addEventListener('popstate', () => {
             if (_modalNavDepth > 0) _modalNavDepth--;
             if (_ignorePopstateOnce) { _ignorePopstateOnce = false; return; }
-            const ids = ['customPromiseModal','zoomModal','cropModal','invoiceModal','idCardModal','renewModal','profileModal','reminderModal','promiseDefaulterModal','collectionBreakdownModal','myCollectionModal','vacantModal','birthdayModal','expenseModal','logoModal','founderModal','cloudModal'];
+            const ids = ['firebaseAuthModal','customPromiseModal','zoomModal','cropModal','invoiceModal','idCardModal','renewModal','profileModal','reminderModal','promiseDefaulterModal','collectionBreakdownModal','myCollectionModal','vacantModal','birthdayModal','expenseModal','logoModal','founderModal','cloudModal'];
             for (const id of ids) { const el = document.getElementById(id); if (el && !el.classList.contains('hidden')) { el.classList.add('hidden'); return; } }
             const fb = document.getElementById('admissionFormBox'); if (fb && !fb.classList.contains('hidden')) { fb.classList.add('hidden'); return; }
         });
