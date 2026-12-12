@@ -3133,43 +3133,155 @@
             if (wasS) { const ni = document.getElementById('personalLedgerSearchInp'); if (ni) { ni.focus(); if (cPos !== null) ni.setSelectionRange(cPos, cPos); } }
         }
 
-        // ================= 10. POLITE REMINDER (ADVANCE FEE + COUNT + SMS/WA), BIRTHDAY, ZOOM, LOGO, CLOUD & BACKUP =================
+       // ================= 10. DIRECT WHATSAPP + AUTO SMS FALLBACK + EXACT COUNT (v3.5) =================
+        let _duesQuickRemindClicked = new Set();
+
         async function toHindiName(eng) {
-            if (!eng) return ""; const c = eng.trim(); if (/[\u0900-\u097F]/.test(c)) return c; if (hindiNameCache[c]) return hindiNameCache[c];
-            try { const d = await (await fetch(`https://inputtools.google.com/request?text=${encodeURIComponent(c)}&itc=hi-t-i0-und&num=1`)).json(); if (d && d[0] === 'SUCCESS' && d[1][0][1][0]) return (hindiNameCache[c] = d[1][0][1][0]); } catch (e) {}
+            if (!eng) return "";
+            const c = eng.trim();
+            if (/[\u0900-\u097F]/.test(c)) return c;
+            if (hindiNameCache[c]) return hindiNameCache[c];
+            try {
+                const d = await (await fetch(`https://inputtools.google.com/request?text=${encodeURIComponent(c)}&itc=hi-t-i0-und&num=1`)).json();
+                if (d && d[0] === 'SUCCESS' && d[1][0][1][0]) return (hindiNameCache[c] = d[1][0][1][0]);
+            } catch (e) {}
             return c;
         }
+
+        function _getHindiNameInstant(eng) {
+            if (!eng) return "";
+            const c = eng.trim();
+            if (/[\u0900-\u097F]/.test(c)) return c;
+            if (hindiNameCache[c]) return hindiNameCache[c];
+            toHindiName(c); // अगली बार के लिए बैकग्राउंड में कैश कर लेगा
+            return toTitleCaseWords(c);
+        }
+
         function _getOrdinalHindi(n) {
             const k = parseInt(n, 10) || 1;
             if (k === 1) return "पहली";
             if (k === 2) return "दूसरी";
             if (k === 3) return "तीसरी";
+            if (k === 4) return "चौथी";
+            if (k === 6) return "छठी";
             return `${k}वीं`;
         }
+
         function _buildPoliteEscalationMessage(hiName, s, due, exp, sentCount, isShortSms) {
-            const ord = _getOrdinalHindi(sentCount);
+            const countNum = Math.max(1, parseInt(sentCount, 10) || 1);
+            const ord = _getOrdinalHindi(countNum);
             const fails = (s.promiseHistory || []).length;
             const validStr = s.validUpto ? formatDisplayDate(s.validUpto) : '';
             const promStr = s.promiseDate ? formatDisplayDate(s.promiseDate) : '';
 
             if (isShortSms) {
-                return `नमस्ते ${hiName} (ID:${s.uniId}), बुद्धा लाइब्रेरी में एडवांस फीस ₹${due} बकाया है${promStr ? ` (वादा:${promStr})` : ''}. कृपया जल्द जमा करें. -बुद्धा लाइब्रेरी 7050668855`;
+                return `नमस्ते ${hiName} जी (ID:${s.uniId}), यह ${ord} बार सूचना है—बुद्धा लाइब्रेरी में एडवांस फीस ₹${due} बकाया है${promStr ? ` (वादा:${promStr})` : ''}। कृपया आज ही जमा करें। -बुद्धा लाइब्रेरी 7050668855`;
             }
 
             if (due <= 0) {
                 return `नमस्ते ${hiName} जी (ID: ${s.uniId}) 🙏\nआशा है आपकी पढ़ाई शानदार चल रही होगी 📚। बुद्धा लाइब्रेरी में मासिक शुल्क एडवांस सिस्टम से चलता है और आपकी मेंबरशिप की वैधता ${validStr} को पूरी हो रही है। अपनी सीट सुरक्षित रखने हेतु कृपया समय पर रिन्यू करा लें। धन्यवाद! 😊\n— बुद्धा लाइब्रेरी (7050668855)`;
             }
 
-            if (sentCount <= 1 && fails === 0) {
+            if (countNum === 1 && fails === 0) {
                 return `नमस्ते ${hiName} जी (ID: ${s.uniId}) 🙏\nआशा है आपकी पढ़ाई शानदार चल रही होगी 📚। जैसा कि आप जानते हैं, बुद्धा लाइब्रेरी में मासिक शुल्क एडवांस में जमा होता है। आपकी फीस का ₹${due} अभी शेष है${exp && validStr ? ` (वैधता ${validStr})` : ''}${promStr ? ` और वादा तारीख़ ${promStr} थी` : ''}। कृपया आज ही जमा कर दें ताकि आपकी सीट और पढ़ाई बिना रुकावट चलती रहे। धन्यवाद! 😊\n— बुद्धा लाइब्रेरी (7050668855)`;
             }
 
-            if (sentCount === 2 && fails <= 1) {
-                return `प्रिय ${hiName} जी (ID: ${s.uniId}), नमस्ते 🙏\nयह आपको ${ord} बार विनम्र याद दिलाया जा रहा है 🔔। बुद्धा लाइब्रेरी में एडवांस शुल्क नियम के बावजूद आपकी ₹${due} की राशि बकाया चल रही है${promStr ? ` (वादा: ${promStr})` : ''}। यह आपकी अपनी लाइब्रेरी है, इसलिए आपको इतना समय और छूट दी गई है—वरना एडवांस सिस्टम में कोई इतनी राहत नहीं देता 😊। व्यवस्था को सुचारू रखने में आपका सहयोग बहुत ज़रूरी है, कृपया आज ही जमा कर दें! 🙏\n— बुद्धा लाइब्रेरी (7050668855)`;
+            if (countNum === 2 && fails <= 1) {
+                return `प्रिय ${hiName} जी (ID: ${s.uniId}), नमस्ते 🙏\nयह आपको दूसरी बार विनम्र याद दिलाया जा रहा है 🔔। बुद्धा लाइब्रेरी में एडवांस शुल्क नियम के बावजूद आपकी ₹${due} की राशि बकाया चल रही है${promStr ? ` (वादा: ${promStr})` : ''}। यह आपकी अपनी लाइब्रेरी है, इसलिए आपको इतना समय और छूट दी गई है—वरना एडवांस सिस्टम में कोई इतनी राहत नहीं देता 😊। व्यवस्था को सुचारू रखने में आपका सहयोग बहुत ज़रूरी है, कृपया आज ही जमा कर दें! 🙏\n— बुद्धा लाइब्रेरी (7050668855)`;
             }
 
-            return `प्रिय ${hiName} जी (ID: ${s.uniId}), नमस्ते 🙏😊\nदोस्त, बार-बार तारीख़ पर तारीख़ मिल रही है—यह कोई कोर्ट का मुकदमा नहीं, बल्कि आपकी अपनी बुद्धा लाइब्रेरी है! 😄📚\nयह आपको ${ord} बार संदेश भेजा जा रहा है${fails > 0 ? ` (प्रॉमिस डेट ${fails} बार आगे बढ़ चुकी है${promStr ? `, अभी ${promStr}` : ''})` : ''}। अपनी लाइब्रेरी और आप जैसे होनहार विद्यार्थियों के कारण ही इतनी छूट दी जा रही है, वरना कहीं और एक दिन की भी राहत नहीं मिलती। आपकी ₹${due} की फीस जमा होते ही आपका भी मन हल्का हो जाएगा और हमारी व्यवस्था भी मुस्कुरा उठेगी ✨। कृपया आज ही जमा करके अपना वादा पूरा करें—आपका इंतज़ार रहेगा! 🙏\n— बुद्धा लाइब्रेरी (7050668855)`;
+            // 3री, 7वीं, 8वीं, 50वीं या उससे अधिक बार भेजने पर सटीक गिनती के साथ दिल छूने वाला संदेश
+            return `प्रिय ${hiName} जी (ID: ${s.uniId}), नमस्ते 🙏😊\nदोस्त, बार-बार तारीख़ पर तारीख़ मिल रही है—यह कोई कोर्ट का मुकदमा नहीं, बल्कि आपकी अपनी बुद्धा लाइब्रेरी है! 😄📚\nयह आपको *${ord} बार* संदेश भेजा जा रहा है${fails > 0 ? ` (प्रॉमिस डेट ${fails} बार आगे बढ़ चुकी है${promStr ? `, अभी ${promStr}` : ''})` : ''}। अपनी लाइब्रेरी और आप जैसे होनहार विद्यार्थियों के कारण ही इतनी छूट दी जा रही है, वरना कहीं और एक दिन की भी राहत नहीं मिलती। आपकी ₹${due} की फीस जमा होते ही आपका भी मन हल्का हो जाएगा और हमारी व्यवस्था भी मुस्कुरा उठेगी ✨। कृपया आज ही जमा करके अपना वादा पूरा करें—आपका इंतज़ार रहेगा! 🙏\n— बुद्धा लाइब्रेरी (7050668855)`;
         }
+
+        // Dues Tracker से सीधे 1-क्लिक WhatsApp और Back आने पर दोबारा दबाने से सीधे Text SMS
+        function _openFromDuesTracker(uid, actionType) {
+            _captureDuesAnchor(uid);
+            if (actionType === 'profile') {
+                _duesReturnFromChild = true;
+                openProfileById(uid);
+                return;
+            }
+            if (actionType === 'collect') {
+                _duesReturnFromChild = true;
+                openPromiseUpdateById(uid);
+                return;
+            }
+            if (actionType === 'remind') {
+                const key = String(uid);
+                const alreadyTriedWa = _duesQuickRemindClicked.has(key);
+                if (!alreadyTriedWa) {
+                    _duesQuickRemindClicked.add(key);
+                    sendDirectReminderChannel(uid, 'wa');
+                } else {
+                    sendDirectReminderChannel(uid, 'sms');
+                }
+            }
+        }
+
+        function sendDirectReminderChannel(uid, channel) {
+            const index = getStudentIdxById(uid);
+            if (index === -1) return;
+            _captureDuesAnchor(uid);
+            const s = students[index];
+            const today = new Date().toISOString().split('T')[0];
+            if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
+
+            const exp = s.validUpto && s.validUpto < today;
+            const expI = exp ? getExpiredDailyDuesInfo(s, today) : null;
+            const due = exp ? expI.totalEstimatedDue : (parseFloat(s.remainingDue) || 0);
+
+            const prevTotal = (Number(s.reminderStats.wa) || 0) + (Number(s.reminderStats.sms) || 0) + (Number(s.reminderStats.mail) || 0);
+            const nextCount = prevTotal + 1;
+            const hi = _getHindiNameInstant(s.fullName);
+
+            s.reminderStats[channel] = (Number(s.reminderStats[channel]) || 0) + 1;
+            _duesSentUids.add(String(s.uniId));
+            syncAndSaveData(false);
+            renderStudentList();
+
+            const dm = document.getElementById('promiseDefaulterModal');
+            if (dm && !dm.classList.contains('hidden')) {
+                renderDuesTrackerBody();
+                _restoreDuesAnchorPosition();
+            }
+
+            if (channel === 'wa') {
+                const msg = _buildPoliteEscalationMessage(hi, s, due, exp, nextCount, false);
+                window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(msg)}`, '_blank');
+            } else {
+                const smsMsg = _buildPoliteEscalationMessage(hi, s, due, exp, nextCount, true);
+                window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(smsMsg)}`, '_self');
+            }
+        }
+
+        // Dues Tracker के कार्ड बटन को अपडेट करना ताकि पहली बार "🔔 WhatsApp" और क्लिक के बाद "✉️ Send SMS" दिखे
+        const _origRenderDuesTrackerBody = renderDuesTrackerBody;
+        renderDuesTrackerBody = function() {
+            _origRenderDuesTrackerBody();
+            const listBox = document.getElementById('promiseDefaulterListContainer');
+            if (!listBox) return;
+            listBox.querySelectorAll('[data-dues-uid]').forEach(card => {
+                const uid = card.getAttribute('data-dues-uid');
+                const tried = _duesQuickRemindClicked.has(String(uid));
+                const remBtn = card.querySelector('button[onclick*="remind"]');
+                if (remBtn) {
+                    if (tried) {
+                        remBtn.className = "bg-indigo-700 hover:bg-indigo-600 text-white px-3 py-1.5 rounded-lg shadow";
+                        remBtn.innerHTML = "✉️ Send SMS";
+                    } else {
+                        remBtn.className = "bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg shadow";
+                        remBtn.innerHTML = "💬 WhatsApp";
+                    }
+                }
+            });
+            // बैकग्राउंड में सभी बकाया छात्रों के हिंदी नाम पहले से कैश कर लें
+            students.forEach(st => {
+                if ((parseFloat(st.remainingDue) || 0) > 0 || (st.promiseDate && st.promiseDate.trim() !== '')) {
+                    toHindiName(st.fullName);
+                }
+            });
+        };
 
         function closeReminderModal() {
             hideModalAndCleanupHistory('reminderModal');
@@ -3200,23 +3312,29 @@
                 smsAutoBtn.id = 'remBtnShortSms';
                 smsAutoBtn.type = 'button';
                 smsAutoBtn.className = 'bg-indigo-700 text-white py-2 px-3 rounded-xl shadow hover:bg-indigo-600 text-[11px]';
-                smsAutoBtn.innerText = '📲 No WhatsApp? Send Quick SMS (Fallback)';
+                smsAutoBtn.innerText = '📲 No WhatsApp? Send Quick SMS';
                 const smsBtn = document.getElementById('remBtnSms');
                 smsBtn.parentNode.insertBefore(smsAutoBtn, smsBtn.nextSibling);
             }
 
-            const getNextCount = () => ((s.reminderStats.wa || 0) + (s.reminderStats.sms || 0) + (s.reminderStats.mail || 0)) + 1;
+            const getNextCount = () => ((Number(s.reminderStats.wa) || 0) + (Number(s.reminderStats.sms) || 0) + (Number(s.reminderStats.mail) || 0)) + 1;
             const upd = () => {
                 const r = s.reminderStats;
-                const tot = (r.wa || 0) + (r.sms || 0) + (r.mail || 0);
-                document.getElementById('reminderStatsBadge').innerText = `📊 Sent So Far: ${tot} (WA:${r.wa||0} | SMS:${r.sms||0} | Mail:${r.mail||0}) ➔ Next: ${_getOrdinalHindi(tot + 1)}`;
+                const tot = (Number(r.wa) || 0) + (Number(r.sms) || 0) + (Number(r.mail) || 0);
+                document.getElementById('reminderStatsBadge').innerText = `📊 Sent So Far: ${tot} (WA:${r.wa||0} | SMS:${r.sms||0} | Mail:${r.mail||0}) ➔ Next: ${_getOrdinalHindi(tot + 1)} बार`;
             };
             upd();
+
+            const hiInstant = _getHindiNameInstant(s.fullName);
+            document.getElementById('reminderTextBox').value = _buildPoliteEscalationMessage(hiInstant, s, due, exp, getNextCount(), false);
+            pushViewState();
+            document.getElementById('reminderModal').classList.remove('hidden');
+
             const hi = await toHindiName(s.fullName);
             document.getElementById('reminderTextBox').value = _buildPoliteEscalationMessage(hi, s, due, exp, getNextCount(), false);
 
             const markSentAndKeepAnchor = channel => {
-                s.reminderStats[channel] = (s.reminderStats[channel] || 0) + 1;
+                s.reminderStats[channel] = (Number(s.reminderStats[channel]) || 0) + 1;
                 _duesSentUids.add(String(s.uniId));
                 _captureDuesAnchor(s.uniId);
                 syncAndSaveData(false);
@@ -3226,25 +3344,28 @@
             };
 
             document.getElementById('remBtnWhatsapp').onclick = () => {
+                const txt = document.getElementById('reminderTextBox').value;
                 markSentAndKeepAnchor('wa');
-                window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank');
+                window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(txt)}`, '_blank');
             };
             document.getElementById('remBtnSms').onclick = () => {
+                const txt = document.getElementById('reminderTextBox').value;
                 markSentAndKeepAnchor('sms');
-                window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_self');
+                window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(txt)}`, '_self');
             };
             if (smsAutoBtn) {
                 smsAutoBtn.onclick = () => {
+                    const cnt = getNextCount();
                     markSentAndKeepAnchor('sms');
-                    const shortMsg = _buildPoliteEscalationMessage(hi, s, due, exp, (s.reminderStats.wa || 0) + (s.reminderStats.sms || 0) + (s.reminderStats.mail || 0), true);
+                    const shortMsg = _buildPoliteEscalationMessage(hi, s, due, exp, cnt, true);
                     window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(shortMsg)}`, '_self');
                 };
             }
             document.getElementById('remBtnGmail').onclick = () => {
+                const txt = document.getElementById('reminderTextBox').value;
                 markSentAndKeepAnchor('mail');
-                window.open(`mailto:${s.emailId||''}?subject=${encodeURIComponent(`बुद्धा लाइब्रेरी शुल्क सूचना - ${hi}`)}&body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank');
+                window.open(`mailto:${s.emailId||''}?subject=${encodeURIComponent(`बुद्धा लाइब्रेरी शुल्क सूचना - ${hi}`)}&body=${encodeURIComponent(txt)}`, '_blank');
             };
-            pushViewState(); document.getElementById('reminderModal').classList.remove('hidden');
         }
 
         async function openBirthdayModal() {
