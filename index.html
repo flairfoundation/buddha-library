@@ -2659,7 +2659,7 @@
             alert(paid > 0 ? `✅ ₹${paid} collected! Remaining Due: ₹${s.remainingDue}` : "✅ Promise Date updated!");
         }
 
-        // ================= 7. COLLECTION BREAKDOWN, MY COLLECTION & VACANT =================
+       // ================= 7. COLLECTION BREAKDOWN, MY COLLECTION & SMART VACANT FINDER =================
         function openCollectionBreakdownModal(periodType) {
             lastBreakdownPeriod = periodType; _colModalMode = _colModalGender = 'All'; _colModalSearch = '';
             _colModalFy = (periodType === 'thisYear') ? getCurrentFinancialYearLabel() : 'All'; _colModalMonth = 'All';
@@ -2723,18 +2723,166 @@
             alert("✅ Payment, Bill, Due & Personal Income updated!");
         }
 
-        function openVacantModal() { pushViewState(); document.getElementById('vacantModal').classList.remove('hidden'); renderVacantGrid('seat'); }
+        // ---- SMART VACANT FINDER WITH RESOURCE DROPDOWN & NUMBER SEARCH ----
+        function _ensureVacantSearchUi() {
+            const modal = document.getElementById('vacantModal');
+            if (!modal) return;
+            const statsBar = document.getElementById('vacantStatsBar');
+            if (statsBar && !document.getElementById('vacantLookupBox')) {
+                const box = document.createElement('div');
+                box.id = 'vacantLookupBox';
+                box.className = 'bg-indigo-50 border border-indigo-200 p-2.5 rounded-xl mb-2.5 space-y-2';
+                box.innerHTML = `
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-extrabold">
+                        <div>
+                            <label class="block text-[10.5px] text-indigo-950 mb-1">📂 Resource Type चुनें:</label>
+                            <select id="vacantSearchTypeSel" onchange="onVacantTypeDropdownChange(this.value)" class="w-full bg-white border border-indigo-300 p-2 rounded-lg text-xs font-extrabold text-slate-900">
+                                <option value="seat">💺 Seat No (S-1 to S-250)</option>
+                                <option value="chair">🪑 Chair No (C-1 to C-250)</option>
+                                <option value="locker">🗄️ Locker No (L-1 to L-90)</option>
+                                <option value="key">🔑 Key No (K-)</option>
+                            </select>
+                        </div>
+                        <div class="sm:col-span-2">
+                            <label class="block text-[10.5px] text-indigo-950 mb-1">🔍 नंबर डालकर खोजें (किस बच्चे के नाम पर है):</label>
+                            <div class="flex items-center gap-1.5">
+                                <input type="text" id="vacantSearchNumInp" oninput="searchVacantResourceHolder()" placeholder="जैसे: 12, 45, 108..." class="w-full bg-white border border-indigo-300 p-2 rounded-lg text-xs font-extrabold text-slate-900 outline-none">
+                                <button type="button" onclick="clearVacantSearch()" class="bg-slate-300 hover:bg-slate-400 text-slate-800 px-3 py-2 rounded-lg text-xs font-extrabold">✖</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="vacantSearchResultCard" class="hidden"></div>
+                `;
+                statsBar.parentNode.insertBefore(box, statsBar);
+            }
+        }
+
+        function onVacantTypeDropdownChange(val) {
+            if (val === 'seat' || val === 'chair' || val === 'locker') {
+                renderVacantGrid(val);
+            }
+            searchVacantResourceHolder();
+        }
+
+        function clearVacantSearch() {
+            const inp = document.getElementById('vacantSearchNumInp');
+            const resBox = document.getElementById('vacantSearchResultCard');
+            if (inp) inp.value = '';
+            if (resBox) { resBox.innerHTML = ''; resBox.classList.add('hidden'); }
+        }
+
+        function searchVacantResourceHolder() {
+            const typeEl = document.getElementById('vacantSearchTypeSel');
+            const inpEl = document.getElementById('vacantSearchNumInp');
+            const resBox = document.getElementById('vacantSearchResultCard');
+            if (!typeEl || !inpEl || !resBox) return;
+
+            const type = typeEl.value;
+            const rawVal = (inpEl.value || '').trim();
+            if (!rawVal) {
+                resBox.innerHTML = '';
+                resBox.classList.add('hidden');
+                return;
+            }
+
+            const preMap = { seat: 'S-', chair: 'C-', locker: 'L-', key: 'K-' };
+            const fldMap = { seat: 'seatNo', chair: 'chairNo', locker: 'lockerNo', key: 'keyNo' };
+            const prefix = preMap[type] || 'S-';
+            const field = fldMap[type] || 'seatNo';
+            const cleanQuery = (type === 'key') ? cleanKeyVal(rawVal).replace(/^K-/i, '') : cleanResNum(rawVal);
+
+            const matches = students.filter(s => {
+                if (s.isOut) return false;
+                if (type === 'key') {
+                    const kVal = cleanKeyVal(s.keyNo).replace(/^K-/i, '');
+                    return kVal !== '' && kVal === cleanQuery;
+                }
+                const numVal = cleanResNum(s[field]);
+                return numVal !== '' && parseInt(numVal, 10) === parseInt(cleanQuery, 10);
+            });
+
+            resBox.classList.remove('hidden');
+            if (!matches.length) {
+                resBox.innerHTML = `
+                    <div class="bg-emerald-50 border-2 border-emerald-400 text-emerald-950 p-3 rounded-xl flex items-center justify-between gap-2 text-xs font-extrabold">
+                        <span>🟢 <b class="text-emerald-800">${prefix}${cleanQuery}</b> अभी पूरी तरह <b class="underline">VACANT (खाली)</b> है! किसी भी नए छात्र को अलॉट कर सकते हैं।</span>
+                    </div>`;
+                return;
+            }
+
+            const today = new Date().toISOString().split('T')[0];
+            resBox.innerHTML = matches.map(s => {
+                const isAct = s.validUpto >= today;
+                const expInf = !isAct ? getExpiredDailyDuesInfo(s, today) : null;
+                const due = isAct ? (parseFloat(s.remainingDue) || 0) : expInf.totalEstimatedDue;
+                const av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
+                const waAsk = `नमस्ते ${s.fullName} जी (ID: ${s.uniId}) 🙏\nबुद्धा लाइब्रेरी में आपके नाम से रजिस्टर्ड *${prefix}${cleanQuery}* के संबंध में जानकारी लेनी थी। कृपया संपर्क करें या लाइब्रेरी में बात करें। धन्यवाद! - बुद्धा लाइब्रेरी (7050668855)`;
+                return `
+                    <div class="bg-white border-2 border-rose-500 p-3 rounded-xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <img src="${av}" class="w-14 h-14 rounded-xl face-focus-thumb border shadow-sm shrink-0">
+                            <div class="min-w-0">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="bg-rose-600 text-white px-2 py-0.5 rounded font-extrabold text-[11px]">🔴 ${prefix}${cleanQuery} Occupied</span>
+                                    <span class="theme-maroon-solid text-white px-2 py-0.5 rounded font-extrabold text-[11px]">ID: ${s.uniId}</span>
+                                    <b class="official-name-color uppercase font-extrabold text-sm">${s.fullName}</b>
+                                </div>
+                                <p class="text-[11px] font-bold text-slate-700 mt-1">
+                                    📞 <a href="tel:${s.mobile}" class="text-blue-700 underline font-extrabold">${s.mobile}</a>
+                                    ${s.guardianMobile ? ` | 🏠 <a href="tel:${s.guardianMobile}" class="text-indigo-700 underline">${s.guardianMobile}</a>` : ''}
+                                    | 📍 ${s.address || 'Patna'}
+                                </p>
+                                <p class="text-[11px] font-bold text-slate-600 mt-0.5">
+                                    ⏱️ ${cleanShiftName(s.shiftPlan)} | 💺 ${formatResPlain(s)} | Valid: <b class="${isAct ? 'text-emerald-700' : 'text-red-700'}">${formatDisplayDate(s.validUpto)}</b> | Due: <b class="text-red-700">₹${due}</b>
+                                </p>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap sm:flex-col gap-1.5 shrink-0 text-[11px] font-extrabold">
+                            <a href="tel:${s.mobile}" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg text-center no-underline shadow">📞 Call Student</a>
+                            <button type="button" onclick="closeVacantModal();openProfileById(${s.uniId});" class="bg-purple-700 hover:bg-purple-600 text-white px-3 py-1.5 rounded-lg shadow">👤 Open Profile</button>
+                            <a href="https://wa.me/91${s.mobile}?text=${encodeURIComponent(waAsk)}" target="_blank" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1 rounded-lg text-center no-underline shadow">💬 WhatsApp</a>
+                        </div>
+                    </div>`;
+            }).join('');
+        }
+
+        function openVacantModal() {
+            _ensureVacantSearchUi();
+            clearVacantSearch();
+            pushViewState();
+            document.getElementById('vacantModal').classList.remove('hidden');
+            renderVacantGrid('seat');
+        }
         function closeVacantModal() { hideModalAndCleanupHistory('vacantModal'); }
         function renderVacantGrid(type) {
+            _ensureVacantSearchUi();
+            const typeSel = document.getElementById('vacantSearchTypeSel');
+            if (typeSel && (type === 'seat' || type === 'chair' || type === 'locker')) {
+                typeSel.value = type;
+            }
             ['seat', 'chair', 'locker'].forEach(t => document.getElementById(`vTab-${t}`).className = t === type ? "px-3 py-1.5 rounded-lg text-xs font-extrabold theme-maroon text-white" : "px-3 py-1.5 rounded-lg text-xs font-extrabold bg-slate-200 text-slate-700");
             const max = type === 'locker' ? TOTAL_LOCKERS : TOTAL_SEATS, pre = type === 'locker' ? 'L-' : (type === 'chair' ? 'C-' : 'S-'), fld = type === 'locker' ? 'lockerNo' : (type === 'chair' ? 'chairNo' : 'seatNo');
-            const occ = {}; students.forEach(s => { const n = parseInt(cleanResNum(s[fld]), 10); if (n >= 1 && n <= max) occ[n] = s; });
+            const occ = {};
+            students.forEach(s => {
+                if (s.isOut) return;
+                const n = parseInt(cleanResNum(s[fld]), 10);
+                if (n >= 1 && n <= max) occ[n] = s;
+            });
             document.getElementById('vacantStatsBar').innerHTML = `Total: <b>${max}</b> | 🟢 Vacant: <b class="text-emerald-700">${max - Object.keys(occ).length}</b> | 🔴 Occupied: <b class="text-rose-600">${Object.keys(occ).length}</b>`;
             const g = document.getElementById('vacantGridBox'); g.innerHTML = '';
             for (let i = 1; i <= max; i++) {
                 const h = occ[i], b = document.createElement('div');
-                if (h) { b.className = "bg-rose-100 border border-rose-400 text-rose-900 p-1.5 rounded-lg text-center cursor-pointer"; b.innerHTML = `<div class="text-xs font-extrabold"><span class="text-red-800">${pre}</span><span class="text-blue-900">${i}</span></div><div class="text-[9px] truncate font-bold">ID:${h.uniId}</div>`; b.onclick = () => alert(`🔴 ${pre}${i}: ID ${h.uniId} (${h.fullName}) | Valid: ${formatDisplayDate(h.validUpto)}`); }
-                else { b.className = "bg-emerald-50 border border-emerald-300 text-emerald-800 p-1.5 rounded-lg text-center font-extrabold text-xs"; b.innerHTML = `<div>${pre}${i}</div><div class="text-[9px] font-semibold">Vacant</div>`; }
+                if (h) {
+                    b.className = "bg-rose-100 border border-rose-400 text-rose-900 p-1.5 rounded-lg text-center cursor-pointer";
+                    b.innerHTML = `<div class="text-xs font-extrabold"><span class="text-red-800">${pre}</span><span class="text-blue-900">${i}</span></div><div class="text-[9px] truncate font-bold">ID:${h.uniId}</div>`;
+                    b.onclick = () => {
+                        const inp = document.getElementById('vacantSearchNumInp');
+                        if (inp) { inp.value = String(i); searchVacantResourceHolder(); }
+                    };
+                } else {
+                    b.className = "bg-emerald-50 border border-emerald-300 text-emerald-800 p-1.5 rounded-lg text-center font-extrabold text-xs";
+                    b.innerHTML = `<div>${pre}${i}</div><div class="text-[9px] font-semibold">Vacant</div>`;
+                }
                 g.appendChild(b);
             }
         }
@@ -3132,12 +3280,10 @@
             if (wasS) { const ni = document.getElementById('personalLedgerSearchInp'); if (ni) { ni.focus(); if (cPos !== null) ni.setSelectionRange(cPos, cPos); } }
         }
 
-        // ================= 10. POLITE REMINDER (MD->MOHAMMAD, DATES, DAYS, 84d CAP & COUNT) =================
+        // ================= 10. POLITE REMINDER (SYNC DIRECT WA + MD->MOHAMMAD + DATES + 84D CAP + COUNT) =================
         function _expandMohammadPrefix(rawName) {
             if (!rawName) return "";
-            return String(rawName)
-                .trim()
-                .replace(/^(md\.?|mohd\.?|mohammad)\s+/i, "Mohammad ");
+            return String(rawName).trim().replace(/^(md\.?|mohd\.?|mohammad)\s+/i, "Mohammad ");
         }
 
         function _formatHindiNameWithMohammad(rawName, apiHindiName) {
@@ -3185,6 +3331,15 @@
             if (k === 5) return "पांचवीं";
             if (k === 6) return "छठी";
             return `${k}वीं`;
+        }
+
+        function _getStudentReminderDueContext(s, todayStr) {
+            const exp = Boolean(s.validUpto && s.validUpto < todayStr);
+            const expI = exp ? getExpiredDailyDuesInfo(s, todayStr) : null;
+            const due = s.isOut
+                ? ((s.outDueAmount !== undefined && s.outDueAmount !== null) ? parseFloat(s.outDueAmount) : (expI ? expI.totalEstimatedDue : (parseFloat(s.remainingDue) || 0)))
+                : (exp ? expI.totalEstimatedDue : (parseFloat(s.remainingDue) || 0));
+            return { exp, expI, due };
         }
 
         function _buildPoliteEscalationMessage(hiName, s, due, expInfo, sentCount, isShortSms) {
@@ -3251,7 +3406,7 @@
             }
         }
 
-        async function sendDirectReminderChannel(uid, channel) {
+        function sendDirectReminderChannel(uid, channel) {
             const index = getStudentIdxById(uid);
             if (index === -1) return;
             _captureDuesAnchor(uid);
@@ -3259,13 +3414,16 @@
             const today = new Date().toISOString().split('T')[0];
             if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
 
-            const exp = s.validUpto && s.validUpto < today;
-            const expI = exp ? getExpiredDailyDuesInfo(s, today) : null;
-            const due = exp ? expI.totalEstimatedDue : (parseFloat(s.remainingDue) || 0);
-
+            const { expI, due } = _getStudentReminderDueContext(s, today);
             const prevTotal = (Number(s.reminderStats.wa) || 0) + (Number(s.reminderStats.sms) || 0) + (Number(s.reminderStats.mail) || 0);
             const nextCount = prevTotal + 1;
-            const hi = await toHindiName(s.fullName);
+            const hi = _getHindiNameInstant(s.fullName);
+
+            const targetUrl = (channel === 'wa')
+                ? `https://wa.me/91${s.mobile}?text=${encodeURIComponent(_buildPoliteEscalationMessage(hi, s, due, expI, nextCount, false))}`
+                : `sms:+91${s.mobile}?body=${encodeURIComponent(_buildPoliteEscalationMessage(hi, s, due, expI, nextCount, true))}`;
+
+            window.open(targetUrl, channel === 'wa' ? '_blank' : '_self');
 
             s.reminderStats[channel] = (Number(s.reminderStats[channel]) || 0) + 1;
             _duesSentUids.add(String(s.uniId));
@@ -3277,41 +3435,7 @@
                 renderDuesTrackerBody();
                 _restoreDuesAnchorPosition();
             }
-
-            if (channel === 'wa') {
-                const msg = _buildPoliteEscalationMessage(hi, s, due, expI, nextCount, false);
-                window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(msg)}`, '_blank');
-            } else {
-                const smsMsg = _buildPoliteEscalationMessage(hi, s, due, expI, nextCount, true);
-                window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(smsMsg)}`, '_self');
-            }
         }
-
-        const _origRenderDuesTrackerBody = renderDuesTrackerBody;
-        renderDuesTrackerBody = function() {
-            _origRenderDuesTrackerBody();
-            const listBox = document.getElementById('promiseDefaulterListContainer');
-            if (!listBox) return;
-            listBox.querySelectorAll('[data-dues-uid]').forEach(card => {
-                const uid = card.getAttribute('data-dues-uid');
-                const tried = _duesQuickRemindClicked.has(String(uid));
-                const remBtn = card.querySelector('button[onclick*="remind"]');
-                if (remBtn) {
-                    if (tried) {
-                        remBtn.className = "bg-indigo-700 hover:bg-indigo-600 text-white px-3 py-1.5 rounded-lg shadow";
-                        remBtn.innerHTML = "✉️ Send SMS";
-                    } else {
-                        remBtn.className = "bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg shadow";
-                        remBtn.innerHTML = "🔔 Remind";
-                    }
-                }
-            });
-            students.forEach(st => {
-                if ((parseFloat(st.remainingDue) || 0) > 0 || (st.promiseDate && st.promiseDate.trim() !== '')) {
-                    toHindiName(st.fullName);
-                }
-            });
-        };
 
         function closeReminderModal() {
             hideModalAndCleanupHistory('reminderModal');
@@ -3327,7 +3451,7 @@
             const index = getStudentIdxById(uid); if (index === -1) return;
             _captureDuesAnchor(uid);
             const s = students[index], today = new Date().toISOString().split('T')[0]; if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
-            const exp = s.validUpto && s.validUpto < today, expI = exp ? getExpiredDailyDuesInfo(s, today) : null, due = exp ? expI.totalEstimatedDue : (parseFloat(s.remainingDue) || 0);
+            const { expI, due } = _getStudentReminderDueContext(s, today);
             document.getElementById('reminderStudentLabel').innerHTML = `ID: ${s.uniId} — ${s.fullName} (<a href="tel:${s.mobile}" class="text-blue-700 underline">📞 ${s.mobile}</a>)`;
             const gc = document.getElementById('reminderGuardianCall');
             if (s.guardianMobile) { gc.innerHTML = `🏠 Guardian: <a href="tel:${s.guardianMobile}" class="underline text-indigo-800">📞 ${s.guardianMobile}</a>`; gc.classList.remove('hidden'); } else gc.classList.add('hidden');
