@@ -1005,14 +1005,13 @@
         </div>
     </div>
 
-<!-- ================= UNIFIED CLEAN ENGINE v3.3 FINAL + FIREBASE AUTH (BUDDHA LIBRARY) ================= -->
+<!-- ================= UNIFIED CLEAN ENGINE v3.4 COMPLETE (BUDDHA LIBRARY) ================= -->
     <script>
         const TOTAL_SEATS = 250, TOTAL_CHAIRS = 250, TOTAL_LOCKERS = 90;
         const ADMISSION_ONE_TIME_FEE = 200, LOCKER_MONTHLY_FEE = 50, LOCKER_SECURITY_DEPOSIT = 200;
         const ADMIN_MOBILE = "7050668855", LIBRARY_GSTIN = "10IMAPS7440N1ZQ", HSN_SAC_CODE = "999299";
         const _DEF_PIN_B64 = "NzA1MA==", _MSTR_PIN_B64 = "MjAyNg==";
 
-        // Firebase Web API Key for Email/Password REST Auth (so auth != null rules work smoothly)
         const FIREBASE_WEB_API_KEY = "AIzaSyCn6uO7NlHSOIN6GqV8Alu4lQkRczricmA";
         let _fbAuthSession = null;
         try { _fbAuthSession = JSON.parse(localStorage.getItem('buddha_fb_auth_session') || 'null'); } catch(e) { _fbAuthSession = null; }
@@ -1026,6 +1025,12 @@
             }
             pushViewState();
             document.getElementById('firebaseAuthModal').classList.remove('hidden');
+        }
+
+        function closeFirebaseAuthModal() {
+            const pwEl = document.getElementById('fbAuthPassword');
+            if (pwEl) pwEl.value = '';
+            hideModalAndCleanupHistory('firebaseAuthModal');
         }
 
         async function submitFirebaseEmailLogin(e) {
@@ -1054,10 +1059,9 @@
                     expiresAt: Date.now() + ((parseInt(data.expiresIn, 10) || 3600) * 1000)
                 };
                 localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
-              const pwEl = document.getElementById('firebaseAuthPassword') || document.getElementById('fbAuthPassword');
-            if (pwEl) pwEl.value = '';
-            const authMod = document.getElementById('firebaseAuthModal');
-            if (authMod) authMod.classList.add('hidden');
+                const pwEl = document.getElementById('fbAuthPassword');
+                if (pwEl) pwEl.value = '';
+                hideModalAndCleanupHistory('firebaseAuthModal');
                 if (firebaseDbUrl) {
                     fetchFromFirebase();
                     syncPersonalLedgerToFirebase();
@@ -1073,12 +1077,12 @@
             }
         }
 
-        async function _refreshFbIdTokenIfNeeded() {
+        async function _refreshFbIdTokenIfNeeded(forceRefresh) {
             if (!_fbAuthSession) return null;
-            if (_fbAuthSession.idToken && _fbAuthSession.expiresAt && (Date.now() < _fbAuthSession.expiresAt - 120000)) {
+            if (!forceRefresh && _fbAuthSession.idToken && _fbAuthSession.expiresAt && (Date.now() < _fbAuthSession.expiresAt - 120000)) {
                 return _fbAuthSession.idToken;
             }
-            if (!_fbAuthSession.refreshToken) return _fbAuthSession.idToken || null;
+            if (!_fbAuthSession.refreshToken) return forceRefresh ? null : (_fbAuthSession.idToken || null);
             try {
                 const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: _fbAuthSession.refreshToken });
                 const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`, {
@@ -1095,41 +1099,59 @@
                     return _fbAuthSession.idToken;
                 }
             } catch (err) {}
-            return _fbAuthSession.idToken || null;
+            return forceRefresh ? null : (_fbAuthSession.idToken || null);
         }
 
-        async function _ensureFirebaseAuthReady() {
-            if (!firebaseDbUrl) return true;
-            const tok = await _refreshFbIdTokenIfNeeded();
-            if (tok) return true;
+        function _promptFirebaseAuthModalIfNeeded() {
             const authMod = document.getElementById('firebaseAuthModal');
             if (authMod && authMod.classList.contains('hidden')) {
                 const emEl = document.getElementById('fbAuthEmail');
                 if (emEl && !emEl.value && _fbAuthSession && _fbAuthSession.email) emEl.value = _fbAuthSession.email;
+                pushViewState();
                 authMod.classList.remove('hidden');
             }
+        }
+
+        async function _ensureFirebaseAuthReady() {
+            if (!firebaseDbUrl) return true;
+            const tok = await _refreshFbIdTokenIfNeeded(false);
+            if (tok) return true;
+            _promptFirebaseAuthModalIfNeeded();
             return false;
         }
 
-        // Automatically attach ?auth=<idToken> to Realtime Database REST requests
         const _nativeFetch = window.fetch.bind(window);
         window.fetch = async function(input, init) {
             const rawUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
             if (rawUrl && (rawUrl.includes('firebaseio.com') || rawUrl.includes('firebasedatabase.app'))) {
-                const tok = await _refreshFbIdTokenIfNeeded();
+                let tok = await _refreshFbIdTokenIfNeeded(false);
                 if (!tok) {
-                    const authMod = document.getElementById('firebaseAuthModal');
-                    if (authMod && authMod.classList.contains('hidden')) {
-                        const emEl = document.getElementById('fbAuthEmail');
-                        if (emEl && !emEl.value && _fbAuthSession && _fbAuthSession.email) emEl.value = _fbAuthSession.email;
-                        authMod.classList.remove('hidden');
-                    }
+                    _promptFirebaseAuthModalIfNeeded();
                     return new Response(JSON.stringify({ error: 'Authentication required' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
                 }
                 const sep = rawUrl.includes('?') ? '&' : '?';
-                const authedUrl = `${rawUrl}${sep}auth=${encodeURIComponent(tok)}`;
-                if (typeof input === 'string') input = authedUrl;
-                else input = new Request(authedUrl, input);
+                const buildReq = t => {
+                    const authedUrl = `${rawUrl}${sep}auth=${encodeURIComponent(t)}`;
+                    return (typeof input === 'string') ? authedUrl : new Request(authedUrl, input);
+                };
+                let resp = await _nativeFetch(buildReq(tok), init);
+                if (resp.status === 401 && _fbAuthSession && _fbAuthSession.refreshToken) {
+                    const refreshed = await _refreshFbIdTokenIfNeeded(true);
+                    if (refreshed) {
+                        resp = await _nativeFetch(buildReq(refreshed), init);
+                    } else {
+                        _fbAuthSession.idToken = '';
+                        localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
+                        _promptFirebaseAuthModalIfNeeded();
+                    }
+                } else if (resp.status === 401) {
+                    if (_fbAuthSession) {
+                        _fbAuthSession.idToken = '';
+                        localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
+                    }
+                    _promptFirebaseAuthModalIfNeeded();
+                }
+                return resp;
             }
             return _nativeFetch(input, init);
         };
@@ -1147,6 +1169,7 @@
         let _studentFingerprintMap = new Map(), _modalNavDepth = 0, _ignorePopstateOnce = false;
         let myColFilterMode = 'All', myColSearchQuery = '', lastBreakdownPeriod = 'today';
         let currentPromiseFilter = 'All', duesSearchQuery = '';
+        let _duesLastAnchorUid = null, _duesLastScrollTop = 0, _duesReturnFromChild = false, _duesSentUids = new Set();
         let ledgerActiveTab = 'income', secIncFyFilter = 'All', secIncMonthFilter = 'All', secIncModeFilter = 'All', secIncPeriodFilter = 'All', secIncSearchQuery = '', showLedgerFilterBox = false;
         let _colModalMode = 'All', _colModalGender = 'All', _colModalSearch = '', _colModalRows = [], _colModalFy = 'All', _colModalMonth = 'All';
         let _promisePopupUid = null, _activeIdCardUid = null, _activeInvUid = null, _activeInvPayIdx = -1;
@@ -1162,10 +1185,16 @@
         function getStudentIdxById(uid) { return students.findIndex(s => String(s.uniId) === String(uid)); }
         function getPaymentSplit(p) {
             const tot = parseFloat(p && p.amount) || 0;
-            if (p && (p.cashAmt !== undefined || p.onlineAmt !== undefined)) {
+            if (!p) return { cash: 0, online: 0 };
+            if (p.cashAmt !== undefined || p.onlineAmt !== undefined) {
                 return { cash: parseFloat(p.cashAmt) || 0, online: parseFloat(p.onlineAmt) || 0 };
             }
-            return String((p && p.mode) || '').toLowerCase().includes('cash') ? { cash: tot, online: 0 } : { cash: 0, online: tot };
+            const mStr = String(p.mode || '');
+            const splitMatch = mStr.match(/Cash:\s*₹?([\d.]+)\s*\+\s*Online:\s*₹?([\d.]+)/i);
+            if (splitMatch) {
+                return { cash: parseFloat(splitMatch[1]) || 0, online: parseFloat(splitMatch[2]) || 0 };
+            }
+            return mStr.toLowerCase().includes('cash') ? { cash: tot, online: 0 } : { cash: 0, online: tot };
         }
         function addExact28DayMonths(s, m) {
             if (!s) return '';
@@ -1639,7 +1668,26 @@
             });
         }
 
+        function _injectAuthModalCloseButton() {
+            const authMod = document.getElementById('firebaseAuthModal');
+            if (!authMod) return;
+            const form = document.getElementById('firebaseAuthForm');
+            if (form && form.parentElement && !document.getElementById('fbAuthCloseBtn')) {
+                const wrap = form.parentElement;
+                wrap.classList.add('relative');
+                const btn = document.createElement('button');
+                btn.id = 'fbAuthCloseBtn';
+                btn.type = 'button';
+                btn.title = 'Close';
+                btn.className = 'absolute top-3 right-3 text-slate-400 hover:text-red-600 font-extrabold text-lg leading-none px-1.5 py-0.5';
+                btn.innerText = '✖';
+                btn.onclick = closeFirebaseAuthModal;
+                wrap.insertBefore(btn, wrap.firstChild);
+            }
+        }
+
         function applyUiPolish() {
+            _injectAuthModalCloseButton();
             const expCard = document.querySelector('div[onclick="openExpenseModal()"]');
             if (expCard) expCard.innerHTML = `<p class="text-[10px] sm:text-[11px] text-indigo-900 font-extrabold">💼 My Personal Income</p><h3 class="text-[11px] sm:text-xs font-extrabold text-indigo-800 mt-0.5">Income & Expense ➔</h3>`;
             ['keyNo', 'renewKeyNo'].forEach(id => { const el = document.getElementById(id); if (el) { el.type = 'text'; el.removeAttribute('min'); el.removeAttribute('max'); el.placeholder = 'e.g. 0908, B06'; } });
@@ -1735,7 +1783,21 @@
             if (_modalNavDepth > 0) _modalNavDepth--;
             if (_ignorePopstateOnce) { _ignorePopstateOnce = false; return; }
             const ids = ['firebaseAuthModal','customPromiseModal','zoomModal','cropModal','invoiceModal','idCardModal','renewModal','profileModal','reminderModal','promiseDefaulterModal','collectionBreakdownModal','myCollectionModal','vacantModal','birthdayModal','expenseModal','logoModal','founderModal','cloudModal'];
-            for (const id of ids) { const el = document.getElementById(id); if (el && !el.classList.contains('hidden')) { el.classList.add('hidden'); return; } }
+            for (const id of ids) {
+                const el = document.getElementById(id);
+                if (el && !el.classList.contains('hidden')) {
+                    el.classList.add('hidden');
+                    if (id !== 'promiseDefaulterModal' && _duesReturnFromChild) {
+                        const dm = document.getElementById('promiseDefaulterModal');
+                        if (dm && !dm.classList.contains('hidden')) {
+                            _duesReturnFromChild = false;
+                            renderDuesTrackerBody();
+                            _restoreDuesAnchorPosition();
+                        }
+                    }
+                    return;
+                }
+            }
             const fb = document.getElementById('admissionFormBox'); if (fb && !fb.classList.contains('hidden')) { fb.classList.add('hidden'); return; }
         });
         function _bootApp() {
@@ -1906,6 +1968,24 @@
             return { mode, cashAmt: isC ? paidAmt : 0, onlineAmt: isC ? 0 : paidAmt, paid: paidAmt };
         }
 
+        function _recalcStudentDueFromHistory(s) {
+            const hist = s.paymentHistory || [];
+            if (!hist.length) return;
+            const billedList = hist.map((item, idx) => {
+                const amt = parseFloat(item.amount) || 0;
+                const tb = parseFloat(item.totalBill) || 0;
+                const prevDue = (idx > 0 && typeof hist[idx - 1].dueAfter === 'number') ? (parseFloat(hist[idx - 1].dueAfter) || 0) : 0;
+                if (idx > 0 && tb > 0 && Math.abs(tb - (amt + prevDue)) < 1 && prevDue > 0) {
+                    return amt;
+                }
+                return Math.max(tb, amt);
+            });
+            const totalBilled = billedList.reduce((sum, v) => sum + v, 0);
+            const totalPaid = hist.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
+            s.remainingDue = Math.max(0, totalBilled - totalPaid);
+            if (s.remainingDue === 0) s.promiseDate = '';
+        }
+
         function saveStudentRecord(e) {
             e.preventDefault();
             const editIdx = document.getElementById('editIndex').value;
@@ -1968,8 +2048,11 @@
                     if (st.promiseDate) st.promiseHistory.push({ failedDate: st.promiseDate, newDate: promiseDate, updatedOn: todayStr });
                 }
                 const prevPaid = parseFloat(st.paidNow) || 0;
-                Object.assign(st, { uniId, fullName, gender, mobile, guardianMobile, emailId, dob, address, seatNo, chairNo, lockerNo, keyNo, studyCourse, shiftPlan, _shiftRate: shiftRate, admissionDate, cycleStartDate, validUpto, totalBill, paidNow, remainingDue, promiseDate });
-                if (remainingDue <= 0 && validUpto >= todayStr) st.promiseDate = '';
+                const prevBill = parseFloat(st.totalBill) || 0;
+                const prevDue = parseFloat(st.remainingDue) || 0;
+                const billOrPaidEdited = (totalBill !== prevBill) || (paidNow !== prevPaid);
+
+                Object.assign(st, { uniId, fullName, gender, mobile, guardianMobile, emailId, dob, address, seatNo, chairNo, lockerNo, keyNo, studyCourse, shiftPlan, _shiftRate: shiftRate, admissionDate, cycleStartDate, validUpto, totalBill, paidNow, promiseDate });
                 if (lockerSecAmt > 0) st.lockerSecurityPaid = LOCKER_SECURITY_DEPOSIT;
 
                 if (tempUploads.photoThumb && tempUploads.photoThumb.length > 30) st.photo = tempUploads.photoThumb;
@@ -1983,15 +2066,23 @@
                 if (!st.paymentHistory) st.paymentHistory = [];
                 let lp = st.paymentHistory.length ? st.paymentHistory[st.paymentHistory.length - 1] : null;
                 if (lp) {
-                    const paymentChanged = (paidNow !== prevPaid) || (billDate && billDate !== lp.date) || (paySplit.mode !== lp.mode);
+                    const paymentChanged = (paidNow !== prevPaid) || (totalBill !== prevBill) || (billDate && billDate !== lp.date) || (paySplit.mode !== lp.mode);
                     if (paymentChanged) {
-                        Object.assign(lp, { date: billDate || lp.date, amount: paidNow, cashAmt: paySplit.cashAmt, onlineAmt: paySplit.onlineAmt, totalBill, dueAfter: remainingDue, mode: paySplit.mode, startDate: cycleStartDate, endDate: validUpto });
+                        Object.assign(lp, { date: billDate || lp.date, amount: paidNow, cashAmt: paySplit.cashAmt, onlineAmt: paySplit.onlineAmt, totalBill, mode: paySplit.mode, startDate: cycleStartDate, endDate: validUpto });
                         syncStudentPaymentToPersonalIncome(st, lp);
                     }
                 } else if (paidNow > 0) {
                     const np = { invNo: "BL-" + Date.now().toString().slice(-6), date: billDate, startDate: cycleStartDate, endDate: validUpto, amount: paidNow, cashAmt: paySplit.cashAmt, onlineAmt: paySplit.onlineAmt, totalBill, admissionFee: 0, lockerRent: 0, lockerSecurity: 0, dueAfter: remainingDue, isGst, months: durationMonths, shiftAtTime: shiftPlan, mode: paySplit.mode, period: `${formatDisplayDate(cycleStartDate)} to ${formatDisplayDate(validUpto)}`, type: 'Updated Entry' };
                     st.paymentHistory.push(np); syncStudentPaymentToPersonalIncome(st, np);
                 }
+
+                if (billOrPaidEdited || st.paymentHistory.length <= 1) {
+                    st.remainingDue = remainingDue;
+                    if (remainingDue <= 0 && validUpto >= todayStr) st.promiseDate = '';
+                } else {
+                    st.remainingDue = prevDue;
+                }
+                if (lp) lp.dueAfter = st.remainingDue;
             } else {
                 const firstPay = { invNo: "BL-" + Date.now().toString().slice(-6), date: billDate, startDate: cycleStartDate, endDate: validUpto, amount: paidNow, cashAmt: paySplit.cashAmt, onlineAmt: paySplit.onlineAmt, totalBill, admissionFee: admFeeAmt, lockerRent: lockerRentAmt, lockerSecurity: lockerSecAmt, dueAfter: remainingDue, isGst, months: durationMonths, shiftAtTime: shiftPlan, mode: paySplit.mode, period: `${formatDisplayDate(cycleStartDate)} to ${formatDisplayDate(validUpto)} (${durationMonths * 28} Days)`, type: 'Admission' };
                 const newSt = { uniId, fullName, gender, mobile, guardianMobile, emailId, dob, address, seatNo, chairNo, lockerNo, keyNo, studyCourse, shiftPlan, _shiftRate: shiftRate, admissionDate, cycleStartDate, validUpto, totalBill, paidNow, remainingDue, lockerSecurityPaid: lockerSecAmt, promiseDate, promiseHistory: [], reminderStats: { wa: 0, sms: 0, mail: 0 }, lastBdayWishYear: '', photo: tempUploads.photoThumb || '', photoFull: tempUploads.photoFull || '', aadhaarFront: tempUploads.frontBase64 || '', aadhaarBack: tempUploads.backBase64 || '', _docDirty: tempUploads.dirty, paymentHistory: [firstPay] };
@@ -2039,10 +2130,11 @@
             document.getElementById('manualBillDate').value = (lp && lp.date) ? lp.date : new Date().toISOString().split('T')[0];
 
             const pmEl = document.getElementById('paymentMode'), sb = document.getElementById('admSplitBox');
-            if (lp && (lp.cashAmt > 0 && lp.onlineAmt > 0)) {
+            const sp = lp ? getPaymentSplit(lp) : { cash: 0, online: 0 };
+            if (lp && (sp.cash > 0 && sp.online > 0)) {
                 pmEl.value = 'Split (Cash + Online)';
                 if (sb) sb.classList.remove('hidden');
-                document.getElementById('admCashAmt').value = lp.cashAmt; document.getElementById('admOnlineAmt').value = lp.onlineAmt;
+                document.getElementById('admCashAmt').value = sp.cash; document.getElementById('admOnlineAmt').value = sp.online;
             } else {
                 pmEl.value = (lp && lp.mode && lp.mode.toLowerCase().includes('online')) ? 'Online / UPI' : 'Cash';
                 if (sb) sb.classList.add('hidden');
@@ -2291,7 +2383,7 @@
             } else if (p !== null) alert("❌ ID mismatch! Record safe.");
         }
 
-        // ================= 6. ENGLISH DUES TRACKER (TODAY-FIRST DESCENDING, SEARCH, 3+ FAILS, TOP BTN) =================
+        // ================= 6. ENGLISH DUES TRACKER (STICKY SCROLL, TODAY-FIRST DESCENDING, SEARCH) =================
         function updateDashboardStats() {
             const now = new Date(), todayStr = now.toISOString().split('T')[0];
             const thisMonth = todayStr.slice(0, 7), thisYear = todayStr.slice(0, 4);
@@ -2337,7 +2429,36 @@
             const bb = document.getElementById('bdayCountBadge'); bb.innerText = bCnt; bb.classList.toggle('hidden', bCnt === 0);
         }
 
-        function filterPromiseList(t) { currentPromiseFilter = t; renderDuesTrackerBody(); }
+        function _captureDuesAnchor(uid) {
+            const area = document.getElementById('duesTrackerScrollArea');
+            _duesLastAnchorUid = uid ? String(uid) : _duesLastAnchorUid;
+            _duesLastScrollTop = area ? area.scrollTop : _duesLastScrollTop;
+        }
+
+        function _restoreDuesAnchorPosition() {
+            const area = document.getElementById('duesTrackerScrollArea');
+            if (!area) return;
+            requestAnimationFrame(() => {
+                if (_duesLastAnchorUid) {
+                    const card = area.querySelector(`[data-dues-uid="${_duesLastAnchorUid}"]`);
+                    if (card) {
+                        card.scrollIntoView({ behavior: 'auto', block: 'center' });
+                        return;
+                    }
+                }
+                area.scrollTop = _duesLastScrollTop;
+            });
+        }
+
+        function _openFromDuesTracker(uid, actionType) {
+            _captureDuesAnchor(uid);
+            _duesReturnFromChild = true;
+            if (actionType === 'profile') openProfileById(uid);
+            else if (actionType === 'collect') openPromiseUpdateById(uid);
+            else if (actionType === 'remind') openReminderById(uid);
+        }
+
+        function filterPromiseList(t) { currentPromiseFilter = t; _duesLastAnchorUid = null; renderDuesTrackerBody(); }
         function onDuesSearchInput(v) {
             duesSearchQuery = (v || '').trim();
             clearTimeout(_duesSearchTimer);
@@ -2372,10 +2493,10 @@
                         <h3 class="font-extrabold text-sm sm:text-base">📊 Dues & Promise Tracker</h3>
                         <div class="flex items-center gap-1.5">
                             <button type="button" onclick="copyDuesSummaryToClipboard()" class="bg-amber-400 text-black font-extrabold text-[11px] px-2.5 py-1 rounded-lg shadow">📋 Copy List</button>
-                            <button type="button" onclick="hideModalAndCleanupHistory('promiseDefaulterModal')" class="bg-white text-red-800 font-extrabold text-xs px-3 py-1 rounded-lg shadow">✖ Close</button>
+                            <button type="button" onclick="_duesReturnFromChild=false;hideModalAndCleanupHistory('promiseDefaulterModal')" class="bg-white text-red-800 font-extrabold text-xs px-3 py-1 rounded-lg shadow">✖ Close</button>
                         </div>
                     </div>
-                    <div id="duesTrackerScrollArea" onscroll="const tb=document.getElementById('duesScrollTopBtn');if(tb)tb.classList.toggle('hidden',this.scrollTop<220);" class="overflow-y-auto flex-grow bg-slate-100 p-2.5 sm:p-3 space-y-2.5">
+                    <div id="duesTrackerScrollArea" onscroll="_duesLastScrollTop=this.scrollTop;const tb=document.getElementById('duesScrollTopBtn');if(tb)tb.classList.toggle('hidden',this.scrollTop<220);" class="overflow-y-auto flex-grow bg-slate-100 p-2.5 sm:p-3 space-y-2.5">
                         <div id="duesTrackerHeaderStats"></div>
                         <div id="promiseDefaulterListContainer" class="space-y-2.5 pb-12"></div>
                     </div>
@@ -2383,6 +2504,7 @@
                 </div>`;
             pushViewState(); modal.classList.remove('hidden');
             renderDuesTrackerBody();
+            _restoreDuesAnchorPosition();
         }
 
         function renderDuesTrackerBody() {
@@ -2448,8 +2570,9 @@
                 const uid = s.uniId, av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
                 const isTodayP = s.promiseDate === today, isOverdueP = s.promiseDate && s.promiseDate < today;
                 const ageTag = expDays > 60 ? `<span class="bg-red-700 text-white px-1.5 py-0.2 rounded text-[9.5px]">${expDays}d Overdue</span>` : (expDays > 0 ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.2 rounded text-[9.5px]">${expDays}d Exp</span>` : '');
+                const justSent = _duesSentUids.has(String(uid));
                 return `
-                    <div class="bg-white rounded-xl border-2 ${isTodayP ? 'border-emerald-600' : (isOverdueP ? 'border-red-400' : 'border-slate-200')} shadow-sm p-3 flex flex-col sm:flex-row justify-between gap-2.5">
+                    <div data-dues-uid="${uid}" class="bg-white rounded-xl border-2 ${justSent ? 'border-emerald-500 bg-emerald-50/30' : (isTodayP ? 'border-emerald-600' : (isOverdueP ? 'border-red-400' : 'border-slate-200'))} shadow-sm p-3 flex flex-col sm:flex-row justify-between gap-2.5">
                         <div class="flex items-start gap-2.5 min-w-0">
                             <div class="relative shrink-0">
                                 <img src="${av}" loading="lazy" onclick="zoomStudentPhotoById(${uid})" class="w-14 h-14 rounded-xl face-focus-thumb shadow cursor-pointer">
@@ -2458,7 +2581,8 @@
                             <div class="min-w-0 text-xs">
                                 <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="theme-maroon-solid text-white text-[10.5px] px-2 py-0.5 rounded font-extrabold">ID: ${uid}</span>
-                                    <b onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openProfileById(${uid});" class="official-name-color uppercase font-extrabold cursor-pointer hover:underline">${s.fullName}</b>
+                                    <b onclick="_openFromDuesTracker(${uid},'profile');" class="official-name-color uppercase font-extrabold cursor-pointer hover:underline">${s.fullName}</b>
+                                    ${justSent ? `<span class="bg-emerald-600 text-white text-[9.5px] px-1.5 py-0.2 rounded font-extrabold">✅ Sent</span>` : ''}
                                     ${s.isOut ? `<span class="bg-slate-800 text-yellow-300 text-[9.5px] px-1.5 py-0.2 rounded font-extrabold">OUT</span>` : ''}
                                     ${ageTag}
                                 </div>
@@ -2472,8 +2596,8 @@
                             </div>
                         </div>
                         <div class="flex sm:flex-col justify-end gap-1.5 shrink-0 text-[10.5px] font-extrabold">
-                            <button onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openPromiseUpdateById(${uid});" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg shadow">💰 Collect / Date</button>
-                            <button onclick="document.getElementById('promiseDefaulterModal').classList.add('hidden');openReminderById(${uid});" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg shadow">🔔 Remind</button>
+                            <button onclick="_openFromDuesTracker(${uid},'collect');" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg shadow">💰 Collect / Date</button>
+                            <button onclick="_openFromDuesTracker(${uid},'remind');" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg shadow">🔔 Remind</button>
                             ${!s.isOut ? `<button onclick="markStudentOutById(${uid})" class="bg-slate-200 hover:bg-rose-600 text-rose-800 hover:text-white px-3 py-1 rounded-lg">🚫 OUT</button>` : ''}
                         </div>
                     </div>`;
@@ -2482,10 +2606,12 @@
 
         function markStudentOutById(uid) {
             const idx = getStudentIdxById(uid); if (idx === -1) return;
+            _captureDuesAnchor(uid);
             const s = students[idx], t = new Date().toISOString().split('T')[0];
             if (confirm(`Mark "${s.fullName} (ID: ${s.uniId})" as OUT? Seat/Locker will be released.`)) {
                 Object.assign(s, { isOut: true, outDate: t, outDueAmount: getExpiredDailyDuesInfo(s, t).totalEstimatedDue, seatNo: "", chairNo: "", lockerNo: "", keyNo: "" });
                 syncAndSaveData(false); renderStudentList(); renderDuesTrackerBody();
+                _restoreDuesAnchorPosition();
             }
         }
 
@@ -2498,6 +2624,7 @@
         }
         function openPromiseUpdateById(uid) {
             const index = getStudentIdxById(uid); if (index === -1) return;
+            _captureDuesAnchor(uid);
             ensureCustomPromiseModal(); _promisePopupUid = uid;
             const s = students[index], t = new Date().toISOString().split('T')[0];
             const due = Math.max(parseFloat(s.remainingDue) || 0, getExpiredDailyDuesInfo(s, t).totalEstimatedDue || 0);
@@ -2528,6 +2655,8 @@
             }
             hideModalAndCleanupHistory('customPromiseModal');
             syncAndSaveData(false); renderStudentList();
+            const dm = document.getElementById('promiseDefaulterModal');
+            if (dm && !dm.classList.contains('hidden')) { renderDuesTrackerBody(); _restoreDuesAnchorPosition(); }
             alert(paid > 0 ? `✅ ₹${paid} collected! Remaining Due: ₹${s.remainingDue}` : "✅ Promise Date updated!");
         }
 
@@ -2547,6 +2676,7 @@
             renderFilteredCollectionBreakdown();
             pushViewState(); document.getElementById('collectionBreakdownModal').classList.remove('hidden');
         }
+        function closeCollectionBreakdownModal() { hideModalAndCleanupHistory('collectionBreakdownModal'); }
         function setColModalMode(m) { _colModalMode = (_colModalMode === m && m !== 'All') ? 'All' : m; renderFilteredCollectionBreakdown(); }
         function setColModalGender(g) { _colModalGender = (_colModalGender === g && g !== 'All') ? 'All' : g; renderFilteredCollectionBreakdown(); }
         function onColModalSearch(v) { _colModalSearch = (v || '').trim(); renderFilteredCollectionBreakdown(); const i = document.getElementById('colModalSearchInp'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
@@ -2577,14 +2707,6 @@
             }
             const tb = document.getElementById('colBreakdownTableBody');
             tb.innerHTML = !shown.length ? `<tr><td colspan="9" class="p-6 text-center text-slate-500 font-bold">📭 No payments found.</td></tr>` : shown.map((r, i) => `<tr class="border-b hover:bg-slate-50"><td class="p-2.5 font-bold">${i+1}</td><td class="p-2.5 font-extrabold text-red-900">ID: ${r.uid}</td><td class="p-2.5 font-bold official-name-color">${r.s.fullName}</td><td class="p-2.5 font-bold"><a href="tel:${r.s.mobile}" class="text-blue-700 hover:underline">📞 ${r.s.mobile}</a></td><td class="p-2.5 font-bold text-purple-900">${formatDisplayDate(r.p.date)}</td><td class="p-2.5 text-slate-600">${r.p.type||'Fee'}</td><td class="p-2.5 font-semibold">${r.p.mode||'Cash'}</td><td class="p-2.5 text-right font-extrabold text-emerald-700 bg-emerald-50">₹${r.amt}</td><td class="p-2.5 text-center whitespace-nowrap"><button onclick="showInvoiceById(${r.uid},${r.pIdx})" class="bg-teal-700 text-white px-2 py-1 rounded text-[10px] font-extrabold">🧾 Bill</button><button onclick="editCollectionPaymentRecord(${r.uid},${r.pIdx})" class="bg-amber-400 text-black px-2 py-1 rounded text-[10px] font-extrabold ml-1">✏️ Edit</button></td></tr>`).join('');
-        }
-        function _recalcStudentDueFromHistory(s) {
-            const hist = s.paymentHistory || [];
-            if (!hist.length) return;
-            const totalBilled = hist.reduce((sum, item) => sum + (parseFloat(item.totalBill || item.amount) || 0), 0);
-            const totalPaid = hist.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
-            s.remainingDue = Math.max(0, totalBilled - totalPaid);
-            if (s.remainingDue === 0) s.promiseDate = '';
         }
         function editCollectionPaymentRecord(uid, pIdx) {
             const sIdx = getStudentIdxById(uid); if (sIdx === -1) return;
@@ -2619,6 +2741,7 @@
         }
 
         function openMyCollectionModal() { myColFilterMode = 'All'; myColSearchQuery = ''; renderMyCollectionFiltered(); pushViewState(); document.getElementById('myCollectionModal').classList.remove('hidden'); }
+        function closeMyCollectionModal() { hideModalAndCleanupHistory('myCollectionModal'); }
         function setMyColMode(m) { myColFilterMode = (myColFilterMode === m && m !== 'All') ? 'All' : m; renderMyCollectionFiltered(); }
         function onMyColSearch(v) { myColSearchQuery = (v || '').trim(); renderMyCollectionFiltered(); const i = document.getElementById('myColInnerSearch'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
         function renderMyCollectionFiltered() {
@@ -2894,10 +3017,11 @@
             buildAndShowPersonalIncomeModal(); fetchPersonalLedgerFromFirebase();
         }
         function logoutPersonalIncomeLedger() { localStorage.removeItem('buddha_personal_income_logged_in'); hideModalAndCleanupHistory('expenseModal'); alert("🔒 Ledger Locked."); }
+        function closeExpenseModal() { hideModalAndCleanupHistory('expenseModal'); }
         function switchPersonalLedgerTab(t) { ledgerActiveTab = t; secIncModeFilter = secIncPeriodFilter = 'All'; secIncSearchQuery = ''; resetPersonalLedgerForm(); renderPersonalIncomeLedger(); }
         function buildAndShowPersonalIncomeModal() {
             const m = document.getElementById('expenseModal'), today = new Date().toISOString().split('T')[0];
-            m.innerHTML = `<div class="bg-white w-full max-w-4xl rounded-2xl shadow-2xl border-2 border-slate-300 overflow-hidden my-auto max-h-[94vh] flex flex-col fade-in"><div class="theme-maroon text-white p-3.5 flex flex-wrap justify-between items-center gap-2"><div><h3 class="text-base sm:text-lg font-extrabold">💼 Personal Income & Expense Ledger</h3><p class="text-[11px] text-slate-200">Full FY & Month-Wise Accounting</p></div><div class="flex flex-wrap items-center gap-1.5"><button type="button" onclick="changeAppPin()" class="bg-white/15 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold">🔑 PIN</button><button type="button" onclick="logoutPersonalIncomeLedger()" class="bg-amber-400 text-slate-950 px-3 py-1.5 rounded-xl text-[11px] font-black">🔒 Logout</button><button type="button" onclick="hideModalAndCleanupHistory('expenseModal')" class="bg-red-700 text-white px-3 py-1.5 rounded-xl text-xs font-extrabold">✖ Close</button></div></div><div class="p-3.5 overflow-y-auto space-y-3"><div id="personalLedgerStatsBox"></div><div class="grid grid-cols-2 gap-2"><button type="button" id="pLedTab-income" onclick="switchPersonalLedgerTab('income')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold">💰 Income Entries</button><button type="button" id="pLedTab-expense" onclick="switchPersonalLedgerTab('expense')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold">📉 Expense Entries</button></div><form onsubmit="savePersonalLedgerEntry(event)" class="bg-slate-50 border border-slate-300 p-3 rounded-xl grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs"><input type="hidden" id="pLedEditIdx" value=""><div class="sm:col-span-2"><label id="pLedSourceLabel" class="block font-extrabold mb-0.5">Received From / Source *</label><input type="text" id="pLedSource" required class="w-full border p-2 rounded-lg font-bold bg-white"></div><div class="sm:col-span-2"><label class="block font-extrabold mb-0.5">Description *</label><input type="text" id="pLedDesc" required class="w-full border p-2 rounded-lg bg-white"></div><div><label class="block font-extrabold text-emerald-800 mb-0.5">Amount (₹) *</label><input type="number" id="pLedAmount" required min="1" class="w-full border p-2 rounded-lg font-extrabold bg-white"></div><div><label class="block font-extrabold mb-0.5">Mode</label><select id="pLedMode" class="w-full border p-2 rounded-lg font-bold bg-white"><option value="Cash">💵 Cash</option><option value="Online / UPI">📱 Online / UPI</option><option value="Bank Transfer">🏦 Bank</option></select></div><div class="sm:col-span-2"><label class="block font-extrabold text-purple-900 mb-0.5">Date *</label><input type="date" id="pLedDate" required value="${today}" class="w-full border p-2 rounded-lg font-bold bg-white"></div><div class="sm:col-span-4 flex items-end justify-end gap-2"><button type="button" id="pLedCancelEditBtn" onclick="resetPersonalLedgerForm()" class="hidden bg-slate-300 px-3 py-2 rounded-lg font-extrabold">Cancel</button><button type="submit" id="pLedSubmitBtn" class="bg-emerald-700 text-white px-5 py-2 rounded-lg font-extrabold shadow">💾 Save Income</button></div></form><div class="overflow-x-auto border rounded-xl"><table class="w-full text-left text-xs"><thead class="bg-slate-800 text-white font-extrabold"><tr><th class="p-2">No</th><th class="p-2">Date</th><th class="p-2">Month</th><th class="p-2" id="pLedPartyHeader">Source</th><th class="p-2">Description</th><th class="p-2">Mode</th><th class="p-2 text-right">Amount</th><th class="p-2 text-center">Action</th></tr></thead><tbody id="personalLedgerTableBody"></tbody></table></div></div></div>`;
+            m.innerHTML = `<div class="bg-white w-full max-w-4xl rounded-2xl shadow-2xl border-2 border-slate-300 overflow-hidden my-auto max-h-[94vh] flex flex-col fade-in"><div class="theme-maroon text-white p-3.5 flex flex-wrap justify-between items-center gap-2"><div><h3 class="text-base sm:text-lg font-extrabold">💼 Personal Income & Expense Ledger</h3><p class="text-[11px] text-slate-200">Full FY & Month-Wise Accounting</p></div><div class="flex flex-wrap items-center gap-1.5"><button type="button" onclick="changeAppPin()" class="bg-white/15 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold">🔑 PIN</button><button type="button" onclick="logoutPersonalIncomeLedger()" class="bg-amber-400 text-slate-950 px-3 py-1.5 rounded-xl text-[11px] font-black">🔒 Logout</button><button type="button" onclick="closeExpenseModal()" class="bg-red-700 text-white px-3 py-1.5 rounded-xl text-xs font-extrabold">✖ Close</button></div></div><div class="p-3.5 overflow-y-auto space-y-3"><div id="personalLedgerStatsBox"></div><div class="grid grid-cols-2 gap-2"><button type="button" id="pLedTab-income" onclick="switchPersonalLedgerTab('income')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold">💰 Income Entries</button><button type="button" id="pLedTab-expense" onclick="switchPersonalLedgerTab('expense')" class="py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold">📉 Expense Entries</button></div><form onsubmit="savePersonalLedgerEntry(event)" class="bg-slate-50 border border-slate-300 p-3 rounded-xl grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs"><input type="hidden" id="pLedEditIdx" value=""><div class="sm:col-span-2"><label id="pLedSourceLabel" class="block font-extrabold mb-0.5">Received From / Source *</label><input type="text" id="pLedSource" required class="w-full border p-2 rounded-lg font-bold bg-white"></div><div class="sm:col-span-2"><label class="block font-extrabold mb-0.5">Description *</label><input type="text" id="pLedDesc" required class="w-full border p-2 rounded-lg bg-white"></div><div><label class="block font-extrabold text-emerald-800 mb-0.5">Amount (₹) *</label><input type="number" id="pLedAmount" required min="1" class="w-full border p-2 rounded-lg font-extrabold bg-white"></div><div><label class="block font-extrabold mb-0.5">Mode</label><select id="pLedMode" class="w-full border p-2 rounded-lg font-bold bg-white"><option value="Cash">💵 Cash</option><option value="Online / UPI">📱 Online / UPI</option><option value="Bank Transfer">🏦 Bank</option></select></div><div class="sm:col-span-2"><label class="block font-extrabold text-purple-900 mb-0.5">Date *</label><input type="date" id="pLedDate" required value="${today}" class="w-full border p-2 rounded-lg font-bold bg-white"></div><div class="sm:col-span-4 flex items-end justify-end gap-2"><button type="button" id="pLedCancelEditBtn" onclick="resetPersonalLedgerForm()" class="hidden bg-slate-300 px-3 py-2 rounded-lg font-extrabold">Cancel</button><button type="submit" id="pLedSubmitBtn" class="bg-emerald-700 text-white px-5 py-2 rounded-lg font-extrabold shadow">💾 Save Income</button></div></form><div class="overflow-x-auto border rounded-xl"><table class="w-full text-left text-xs"><thead class="bg-slate-800 text-white font-extrabold"><tr><th class="p-2">No</th><th class="p-2">Date</th><th class="p-2">Month</th><th class="p-2" id="pLedPartyHeader">Source</th><th class="p-2">Description</th><th class="p-2">Mode</th><th class="p-2 text-right">Amount</th><th class="p-2 text-center">Action</th></tr></thead><tbody id="personalLedgerTableBody"></tbody></table></div></div></div>`;
             pushViewState(); m.classList.remove('hidden'); renderPersonalIncomeLedger();
         }
         function savePersonalLedgerEntry(e) {
@@ -2952,6 +3076,17 @@
             expenses.forEach(e => csv += `${n++},EXPENSE,${getFinancialYearLabel(e.date)},${formatDisplayDate(e.date)},"${e.title}","${e.desc||''}",${e.mode},${e.amount}\n`);
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })); a.download = `Personal_Ledger_${new Date().toISOString().split('T')[0]}.csv`; a.click();
         }
+        function _getLedgerItemModeBucket(item, isE) {
+            const ml = String((item && item.mode) || '').toLowerCase();
+            if (!isE && (item.cashAmt !== undefined || item.onlineAmt !== undefined || ml.includes('split'))) {
+                const sp = getPaymentSplit(item);
+                return { cash: sp.cash, online: sp.online, bank: 0 };
+            }
+            const a = parseFloat(item && item.amount) || 0;
+            if (ml.includes('cash')) return { cash: a, online: 0, bank: 0 };
+            if (ml.includes('bank')) return { cash: 0, online: 0, bank: a };
+            return { cash: 0, online: a, bank: 0 };
+        }
         function renderPersonalIncomeLedger() {
             const hb = document.getElementById('personalLedgerStatsBox'), tb = document.getElementById('personalLedgerTableBody'); if (!hb || !tb) return;
             const actEl = document.activeElement, wasS = actEl && actEl.id === 'personalLedgerSearchInp', cPos = wasS ? actEl.selectionStart : null;
@@ -2974,48 +3109,144 @@
             const scoped = (isE ? expenses : personalIncomes).map((item, idx) => ({ item, idx })).filter(o => match(o.item.date));
             let tS = 0, cS = 0, oS = 0, bS = 0;
             scoped.forEach(({ item }) => {
-                const a = parseFloat(item.amount) || 0, ml = String(item.mode || '').toLowerCase();
+                const a = parseFloat(item.amount) || 0;
+                const bk = _getLedgerItemModeBucket(item, isE);
                 if (item.date === today) tS += a;
-                if (ml.includes('cash')) cS += a; else if (ml.includes('bank')) bS += a; else oS += a;
+                cS += bk.cash; oS += bk.online; bS += bk.bank;
             });
             const qL = (secIncSearchQuery || '').trim().toLowerCase();
             const rows = scoped.filter(({ item }) => {
                 if (secIncPeriodFilter === 'Today' && item.date !== today) return false;
-                const ml = String(item.mode || '').toLowerCase();
-                if ((secIncModeFilter === 'Cash' && !ml.includes('cash')) || (secIncModeFilter === 'Online' && (ml.includes('cash') || ml.includes('bank'))) || (secIncModeFilter === 'Bank' && !ml.includes('bank'))) return false;
+                const bk = _getLedgerItemModeBucket(item, isE);
+                if ((secIncModeFilter === 'Cash' && bk.cash <= 0) || (secIncModeFilter === 'Online' && bk.online <= 0) || (secIncModeFilter === 'Bank' && bk.bank <= 0)) return false;
                 if (qL) return String(isE ? item.title : item.source || '').toLowerCase().includes(qL) || String(item.desc || '').toLowerCase().includes(qL) || formatDisplayDate(item.date).includes(qL) || String(item.amount).includes(qL);
                 return true;
             }).sort((a, b) => (b.item.date || '').localeCompare(a.item.date || ''));
 
             const scT = secIncMonthFilter === 'All' ? (secIncFyFilter === 'All' ? 'All FY' : secIncFyFilter) : formatYearMonthLabel(secIncMonthFilter);
             hb.innerHTML = `<div class="bg-slate-100 p-3 rounded-xl border border-slate-300 space-y-2 text-xs font-extrabold"><div class="flex flex-wrap items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="bg-indigo-900 text-white px-2.5 py-1 rounded-lg">📅 ${scT}</span><button type="button" onclick="showLedgerFilterBox=!showLedgerFilterBox;renderPersonalIncomeLedger();" class="bg-white border border-indigo-300 text-indigo-900 px-2.5 py-1 rounded-lg text-[11px]">${showLedgerFilterBox ? '🔼 Hide Filter' : '🔽 Change Month / FY'}</button></div><button type="button" onclick="exportPersonalLedgerCsv()" class="bg-teal-700 text-white px-3 py-1 rounded-lg text-[11px]">⬇️ CSV</button></div>${showLedgerFilterBox ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-indigo-50 p-2.5 rounded-xl border border-indigo-200"><div><label class="block text-[10.5px] mb-1">📆 Financial Year (5 Years):</label><select onchange="secIncFyFilter=this.value;secIncMonthFilter='All';renderPersonalIncomeLedger();" class="w-full bg-white border p-1.5 rounded-lg text-xs font-extrabold"><option value="All" ${secIncFyFilter==='All'?'selected':''}>All FY</option>${fyList.map(fy=>`<option value="${fy}" ${secIncFyFilter===fy?'selected':''}>${fy}</option>`).join('')}</select></div><div><label class="block text-[10.5px] mb-1">📂 Month (12 Months):</label><select onchange="secIncMonthFilter=this.value;renderPersonalIncomeLedger();" class="w-full bg-white border p-1.5 rounded-lg text-xs font-extrabold"><option value="All" ${secIncMonthFilter==='All'?'selected':''}>All 12 Months (${actFy})</option>${m12.map(ym=>`<option value="${ym}" ${secIncMonthFilter===ym?'selected':''}>${formatYearMonthLabel(ym)}</option>`).join('')}</select></div></div>` : ''}<div class="bg-slate-800 text-white px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px] border border-amber-400/50"><span class="text-yellow-300">📆 ${actFy} (Full Year):</span><div class="flex flex-wrap gap-3"><span class="text-emerald-300">💰 Income: ₹${fyInc}</span><span class="text-rose-300">📉 Expense: ₹${fyExp}</span><span class="text-amber-300">📊 Net: ₹${fyInc-fyExp}</span></div></div><div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><button type="button" onclick="secIncPeriodFilter=secIncPeriodFilter==='Today'?'All':'Today';renderPersonalIncomeLedger();" class="${secIncPeriodFilter==='Today'?'bg-purple-800 text-white':'bg-white border'} p-2.5 rounded-xl text-left">📅 Today<br><span class="text-sm font-black">₹${tS}</span></button><div onclick="switchPersonalLedgerTab('income')" class="bg-emerald-700 text-white p-2.5 rounded-xl cursor-pointer">💰 ${scT} Inc<br><span class="text-sm font-black">₹${scInc}</span></div><div onclick="switchPersonalLedgerTab('expense')" class="bg-rose-700 text-white p-2.5 rounded-xl cursor-pointer">📉 ${scT} Exp<br><span class="text-sm font-black">- ₹${scExp}</span></div><div class="bg-slate-900 text-amber-300 p-2.5 rounded-xl">📊 ${scT} Net<br><span class="text-sm font-black">₹${scInc-scExp}</span></div></div><div class="flex flex-wrap gap-1.5"><button type="button" onclick="secIncModeFilter='All';renderPersonalIncomeLedger();" class="${secIncModeFilter==='All'?'bg-slate-800 text-white':'bg-white border'} px-2.5 py-1 rounded-lg text-[11px]">All (${scoped.length})</button><button type="button" onclick="secIncModeFilter=secIncModeFilter==='Cash'?'All':'Cash';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Cash'?'bg-amber-600 text-white':'bg-amber-50 border text-amber-900'} px-2.5 py-1 rounded-lg text-[11px]">💵 Cash: ₹${cS}</button><button type="button" onclick="secIncModeFilter=secIncModeFilter==='Online'?'All':'Online';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Online'?'bg-indigo-700 text-white':'bg-indigo-50 border text-indigo-900'} px-2.5 py-1 rounded-lg text-[11px]">📱 Online: ₹${oS}</button><button type="button" onclick="secIncModeFilter=secIncModeFilter==='Bank'?'All':'Bank';renderPersonalIncomeLedger();" class="${secIncModeFilter==='Bank'?'bg-emerald-700 text-white':'bg-emerald-50 border text-emerald-900'} px-2.5 py-1 rounded-lg text-[11px]">🏦 Bank: ₹${bS}</button></div><input type="text" id="personalLedgerSearchInp" value="${(secIncSearchQuery||'').replace(/"/g,'&quot;')}" oninput="secIncSearchQuery=this.value;renderPersonalIncomeLedger();" placeholder="🔍 Search name, description, date or amount..." class="w-full bg-white border p-2 rounded-lg text-xs font-bold"></div>`;
-            tb.innerHTML = !rows.length ? `<tr><td colspan="8" class="p-6 text-center text-slate-600 font-bold">📭 No entries in ${scT}. Click <b>"🔽 Change Month / FY"</b> to view past months.</td></tr>` : rows.map(({ item, idx }, n) => `<tr class="border-b hover:bg-slate-50"><td class="p-2 font-extrabold">${n+1}</td><td class="p-2 font-bold text-purple-900 whitespace-nowrap">${formatDisplayDate(item.date)}</td><td class="p-2 font-bold text-slate-500 whitespace-nowrap">${formatYearMonthLabel((item.date||'').slice(0,7))}</td><td class="p-2 font-extrabold">${isE?item.title:item.source}</td><td class="p-2 text-slate-700">${item.desc||'-'}</td><td class="p-2 font-bold">${item.mode}</td><td class="p-2 text-right font-extrabold ${isE?'text-rose-700':'text-emerald-700'}">₹${item.amount}</td><td class="p-2 text-center whitespace-nowrap"><button type="button" onclick="editPersonalLedgerEntry(${idx})" class="bg-amber-400 text-black px-2 py-0.5 rounded text-[10px] font-extrabold mr-1">✏️</button><button type="button" onclick="deletePersonalLedgerEntry(${idx})" class="bg-red-100 text-red-700 px-2 py-0.5 rounded text-[10px] font-extrabold">🗑️</button></td></tr>`).join('');
+            tb.innerHTML = !rows.length ? `<tr><td colspan="8" class="p-6 text-center text-slate-600 font-bold">📭 No entries in ${scT}. Click <b>"🔽 Change Month / FY"</b> to view past months.</td></tr>` : rows.map(({ item, idx }, n) => {
+                const bk = _getLedgerItemModeBucket(item, isE);
+                const dispAmt = (secIncModeFilter === 'Cash' && bk.cash > 0 && bk.online > 0) ? bk.cash : ((secIncModeFilter === 'Online' && bk.cash > 0 && bk.online > 0) ? bk.online : item.amount);
+                return `<tr class="border-b hover:bg-slate-50"><td class="p-2 font-extrabold">${n+1}</td><td class="p-2 font-bold text-purple-900 whitespace-nowrap">${formatDisplayDate(item.date)}</td><td class="p-2 font-bold text-slate-500 whitespace-nowrap">${formatYearMonthLabel((item.date||'').slice(0,7))}</td><td class="p-2 font-extrabold">${isE?item.title:item.source}</td><td class="p-2 text-slate-700">${item.desc||'-'}</td><td class="p-2 font-bold">${item.mode}</td><td class="p-2 text-right font-extrabold ${isE?'text-rose-700':'text-emerald-700'}">₹${dispAmt}</td><td class="p-2 text-center whitespace-nowrap"><button type="button" onclick="editPersonalLedgerEntry(${idx})" class="bg-amber-400 text-black px-2 py-0.5 rounded text-[10px] font-extrabold mr-1">✏️</button><button type="button" onclick="deletePersonalLedgerEntry(${idx})" class="bg-red-100 text-red-700 px-2 py-0.5 rounded text-[10px] font-extrabold">🗑️</button></td></tr>`;
+            }).join('');
             if (wasS) { const ni = document.getElementById('personalLedgerSearchInp'); if (ni) { ni.focus(); if (cPos !== null) ni.setSelectionRange(cPos, cPos); } }
         }
 
-        // ================= 10. POLITE REMINDER, BIRTHDAY, ZOOM, LOGO, CLOUD & BACKUP =================
+        // ================= 10. POLITE REMINDER (ADVANCE FEE + COUNT + SMS/WA), BIRTHDAY, ZOOM, LOGO, CLOUD & BACKUP =================
         async function toHindiName(eng) {
             if (!eng) return ""; const c = eng.trim(); if (/[\u0900-\u097F]/.test(c)) return c; if (hindiNameCache[c]) return hindiNameCache[c];
             try { const d = await (await fetch(`https://inputtools.google.com/request?text=${encodeURIComponent(c)}&itc=hi-t-i0-und&num=1`)).json(); if (d && d[0] === 'SUCCESS' && d[1][0][1][0]) return (hindiNameCache[c] = d[1][0][1][0]); } catch (e) {}
             return c;
         }
+        function _getOrdinalHindi(n) {
+            const k = parseInt(n, 10) || 1;
+            if (k === 1) return "पहली";
+            if (k === 2) return "दूसरी";
+            if (k === 3) return "तीसरी";
+            return `${k}वीं`;
+        }
+        function _buildPoliteEscalationMessage(hiName, s, due, exp, sentCount, isShortSms) {
+            const ord = _getOrdinalHindi(sentCount);
+            const fails = (s.promiseHistory || []).length;
+            const validStr = s.validUpto ? formatDisplayDate(s.validUpto) : '';
+            const promStr = s.promiseDate ? formatDisplayDate(s.promiseDate) : '';
+
+            if (isShortSms) {
+                return `नमस्ते ${hiName} (ID:${s.uniId}), बुद्धा लाइब्रेरी में एडवांस फीस ₹${due} बकाया है${promStr ? ` (वादा:${promStr})` : ''}. कृपया जल्द जमा करें. -बुद्धा लाइब्रेरी 7050668855`;
+            }
+
+            if (due <= 0) {
+                return `नमस्ते ${hiName} जी (ID: ${s.uniId}) 🙏\nआशा है आपकी पढ़ाई शानदार चल रही होगी 📚। बुद्धा लाइब्रेरी में मासिक शुल्क एडवांस सिस्टम से चलता है और आपकी मेंबरशिप की वैधता ${validStr} को पूरी हो रही है। अपनी सीट सुरक्षित रखने हेतु कृपया समय पर रिन्यू करा लें। धन्यवाद! 😊\n— बुद्धा लाइब्रेरी (7050668855)`;
+            }
+
+            if (sentCount <= 1 && fails === 0) {
+                return `नमस्ते ${hiName} जी (ID: ${s.uniId}) 🙏\nआशा है आपकी पढ़ाई शानदार चल रही होगी 📚। जैसा कि आप जानते हैं, बुद्धा लाइब्रेरी में मासिक शुल्क एडवांस में जमा होता है। आपकी फीस का ₹${due} अभी शेष है${exp && validStr ? ` (वैधता ${validStr})` : ''}${promStr ? ` और वादा तारीख़ ${promStr} थी` : ''}। कृपया आज ही जमा कर दें ताकि आपकी सीट और पढ़ाई बिना रुकावट चलती रहे। धन्यवाद! 😊\n— बुद्धा लाइब्रेरी (7050668855)`;
+            }
+
+            if (sentCount === 2 && fails <= 1) {
+                return `प्रिय ${hiName} जी (ID: ${s.uniId}), नमस्ते 🙏\nयह आपको ${ord} बार विनम्र याद दिलाया जा रहा है 🔔। बुद्धा लाइब्रेरी में एडवांस शुल्क नियम के बावजूद आपकी ₹${due} की राशि बकाया चल रही है${promStr ? ` (वादा: ${promStr})` : ''}। यह आपकी अपनी लाइब्रेरी है, इसलिए आपको इतना समय और छूट दी गई है—वरना एडवांस सिस्टम में कोई इतनी राहत नहीं देता 😊। व्यवस्था को सुचारू रखने में आपका सहयोग बहुत ज़रूरी है, कृपया आज ही जमा कर दें! 🙏\n— बुद्धा लाइब्रेरी (7050668855)`;
+            }
+
+            return `प्रिय ${hiName} जी (ID: ${s.uniId}), नमस्ते 🙏😊\nदोस्त, बार-बार तारीख़ पर तारीख़ मिल रही है—यह कोई कोर्ट का मुकदमा नहीं, बल्कि आपकी अपनी बुद्धा लाइब्रेरी है! 😄📚\nयह आपको ${ord} बार संदेश भेजा जा रहा है${fails > 0 ? ` (प्रॉमिस डेट ${fails} बार आगे बढ़ चुकी है${promStr ? `, अभी ${promStr}` : ''})` : ''}। अपनी लाइब्रेरी और आप जैसे होनहार विद्यार्थियों के कारण ही इतनी छूट दी जा रही है, वरना कहीं और एक दिन की भी राहत नहीं मिलती। आपकी ₹${due} की फीस जमा होते ही आपका भी मन हल्का हो जाएगा और हमारी व्यवस्था भी मुस्कुरा उठेगी ✨। कृपया आज ही जमा करके अपना वादा पूरा करें—आपका इंतज़ार रहेगा! 🙏\n— बुद्धा लाइब्रेरी (7050668855)`;
+        }
+
+        function closeReminderModal() {
+            hideModalAndCleanupHistory('reminderModal');
+            const dm = document.getElementById('promiseDefaulterModal');
+            if (dm && !dm.classList.contains('hidden')) {
+                _duesReturnFromChild = false;
+                renderDuesTrackerBody();
+                _restoreDuesAnchorPosition();
+            }
+        }
+
         async function openReminderById(uid) {
             const index = getStudentIdxById(uid); if (index === -1) return;
+            _captureDuesAnchor(uid);
             const s = students[index], today = new Date().toISOString().split('T')[0]; if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
             const exp = s.validUpto && s.validUpto < today, expI = exp ? getExpiredDailyDuesInfo(s, today) : null, due = exp ? expI.totalEstimatedDue : (parseFloat(s.remainingDue) || 0);
             document.getElementById('reminderStudentLabel').innerHTML = `ID: ${s.uniId} — ${s.fullName} (<a href="tel:${s.mobile}" class="text-blue-700 underline">📞 ${s.mobile}</a>)`;
             const gc = document.getElementById('reminderGuardianCall');
             if (s.guardianMobile) { gc.innerHTML = `🏠 Guardian: <a href="tel:${s.guardianMobile}" class="underline text-indigo-800">📞 ${s.guardianMobile}</a>`; gc.classList.remove('hidden'); } else gc.classList.add('hidden');
-            const upd = () => { const r = s.reminderStats; document.getElementById('reminderStatsBadge').innerText = `📊 Total Sent: ${(r.wa||0)+(r.sms||0)+(r.mail||0)} (WA:${r.wa||0} | SMS:${r.sms||0} | Mail:${r.mail||0})`; };
-            upd(); pushViewState(); document.getElementById('reminderModal').classList.remove('hidden');
+
+            const remBox = document.querySelector('#reminderModal .bg-white');
+            const closeBtn = remBox ? remBox.querySelector('button[onclick*="reminderModal"]') : null;
+            if (closeBtn) { closeBtn.removeAttribute('onclick'); closeBtn.onclick = closeReminderModal; }
+
+            let smsAutoBtn = document.getElementById('remBtnShortSms');
+            if (!smsAutoBtn && document.getElementById('remBtnSms')) {
+                smsAutoBtn = document.createElement('button');
+                smsAutoBtn.id = 'remBtnShortSms';
+                smsAutoBtn.type = 'button';
+                smsAutoBtn.className = 'bg-indigo-700 text-white py-2 px-3 rounded-xl shadow hover:bg-indigo-600 text-[11px]';
+                smsAutoBtn.innerText = '📲 No WhatsApp? Send Quick SMS (Fallback)';
+                const smsBtn = document.getElementById('remBtnSms');
+                smsBtn.parentNode.insertBefore(smsAutoBtn, smsBtn.nextSibling);
+            }
+
+            const getNextCount = () => ((s.reminderStats.wa || 0) + (s.reminderStats.sms || 0) + (s.reminderStats.mail || 0)) + 1;
+            const upd = () => {
+                const r = s.reminderStats;
+                const tot = (r.wa || 0) + (r.sms || 0) + (r.mail || 0);
+                document.getElementById('reminderStatsBadge').innerText = `📊 Sent So Far: ${tot} (WA:${r.wa||0} | SMS:${r.sms||0} | Mail:${r.mail||0}) ➔ Next: ${_getOrdinalHindi(tot + 1)}`;
+            };
+            upd();
             const hi = await toHindiName(s.fullName);
-            document.getElementById('reminderTextBox').value = due > 0
-                ? `प्रिय ${hi} (ID: ${s.uniId}), नमस्ते 🙏\nआशा है आपकी पढ़ाई अच्छी चल रही होगी। बुद्धा लाइब्रेरी में आपकी फीस का ₹${due} काफी दिनों से बकाया चल रहा है${exp ? ` (वैधता ${formatDisplayDate(s.validUpto)} को पूरी हो चुकी है)` : ''}${s.promiseDate ? ` और आपका वादा ${formatDisplayDate(s.promiseDate)} का था` : ''}। लाइब्रेरी की व्यवस्था सुचारू रखने में आपका सहयोग बहुत ज़रूरी है—कृपया आज ही बकाया राशि जमा कर दें। आभारी रहेंगे! 🙏\n- बुद्धा लाइब्रेरी (7050668855)`
-                : `प्रिय ${hi} (ID: ${s.uniId}), नमस्ते 🙏\nबुद्धा लाइब्रेरी में आपकी मेंबरशिप की वैधता ${formatDisplayDate(s.validUpto)} को पूरी हो रही है। कृपया अपनी सीट सुरक्षित रखने हेतु समय पर रिन्यू करा लें। 🙏\n- बुद्धा लाइब्रेरी (7050668855)`;
-            document.getElementById('remBtnWhatsapp').onclick = () => { s.reminderStats.wa++; syncAndSaveData(false); upd(); renderStudentList(); window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank'); };
-            document.getElementById('remBtnSms').onclick = () => { s.reminderStats.sms++; syncAndSaveData(false); upd(); renderStudentList(); window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_self'); };
-            document.getElementById('remBtnGmail').onclick = () => { s.reminderStats.mail++; syncAndSaveData(false); upd(); renderStudentList(); window.open(`mailto:${s.emailId||''}?subject=${encodeURIComponent(`बुद्धा लाइब्रेरी शुल्क सूचना - ${hi}`)}&body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank'); };
+            document.getElementById('reminderTextBox').value = _buildPoliteEscalationMessage(hi, s, due, exp, getNextCount(), false);
+
+            const markSentAndKeepAnchor = channel => {
+                s.reminderStats[channel] = (s.reminderStats[channel] || 0) + 1;
+                _duesSentUids.add(String(s.uniId));
+                _captureDuesAnchor(s.uniId);
+                syncAndSaveData(false);
+                upd();
+                renderStudentList();
+                document.getElementById('reminderTextBox').value = _buildPoliteEscalationMessage(hi, s, due, exp, getNextCount(), false);
+            };
+
+            document.getElementById('remBtnWhatsapp').onclick = () => {
+                markSentAndKeepAnchor('wa');
+                window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank');
+            };
+            document.getElementById('remBtnSms').onclick = () => {
+                markSentAndKeepAnchor('sms');
+                window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_self');
+            };
+            if (smsAutoBtn) {
+                smsAutoBtn.onclick = () => {
+                    markSentAndKeepAnchor('sms');
+                    const shortMsg = _buildPoliteEscalationMessage(hi, s, due, exp, (s.reminderStats.wa || 0) + (s.reminderStats.sms || 0) + (s.reminderStats.mail || 0), true);
+                    window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(shortMsg)}`, '_self');
+                };
+            }
+            document.getElementById('remBtnGmail').onclick = () => {
+                markSentAndKeepAnchor('mail');
+                window.open(`mailto:${s.emailId||''}?subject=${encodeURIComponent(`बुद्धा लाइब्रेरी शुल्क सूचना - ${hi}`)}&body=${encodeURIComponent(document.getElementById('reminderTextBox').value)}`, '_blank');
+            };
+            pushViewState(); document.getElementById('reminderModal').classList.remove('hidden');
         }
+
         async function openBirthdayModal() {
             const t = new Date().toISOString().split('T')[0], yr = t.slice(0, 4), md = t.slice(5), box = document.getElementById('birthdayListContainer'); box.innerHTML = '';
             const list = students.filter(s => s.dob && s.dob.slice(5) === md);
@@ -3026,6 +3257,7 @@
             }
             pushViewState(); document.getElementById('birthdayModal').classList.remove('hidden');
         }
+        function closeBirthdayModal() { hideModalAndCleanupHistory('birthdayModal'); }
         async function sendHindiBirthdayWishById(uid) {
             const idx = getStudentIdxById(uid); if (idx === -1) return;
             const s = students[idx], hi = await toHindiName(s.fullName);
@@ -3045,6 +3277,7 @@
         function rotateZoomedModalImage() { zoomModalRotation = (zoomModalRotation + 90) % 360; document.getElementById('zoomModalImg').style.transform = `rotate(${zoomModalRotation}deg)`; }
         function closeZoomModal() { hideModalAndCleanupHistory('zoomModal'); }
         function openLogoModal() { pushViewState(); document.getElementById('logoModal').classList.remove('hidden'); }
+        function closeLogoModal() { hideModalAndCleanupHistory('logoModal'); }
         function uploadLibraryLogo(inp) {
             if (!inp.files || !inp.files[0]) return;
             const r = new FileReader(); r.onload = e => {
@@ -3061,8 +3294,10 @@
             ['dynamicFavicon', 'dynamicAppleIcon'].forEach(id => { const el = document.getElementById(id); if (el) el.href = src; });
         }
         function openFounderModal() { pushViewState(); document.getElementById('founderModal').classList.remove('hidden'); }
+        function closeFounderModal() { hideModalAndCleanupHistory('founderModal'); }
         function applyFounderPhotoToUi(src) { const i = document.getElementById('headerFounderImg'); if (i) { i.src = src; i.classList.remove('hidden'); document.getElementById('headerFounderEmoji').classList.add('hidden'); } }
         function openCloudSyncModal() { document.getElementById('firebaseUrlInput').value = firebaseDbUrl; pushViewState(); document.getElementById('cloudModal').classList.remove('hidden'); }
+        function closeCloudModal() { hideModalAndCleanupHistory('cloudModal'); }
         function saveCloudUrl() {
             firebaseDbUrl = document.getElementById('firebaseUrlInput').value.trim(); localStorage.setItem('buddha_library_firebase_url', firebaseDbUrl);
             hideModalAndCleanupHistory('cloudModal');
