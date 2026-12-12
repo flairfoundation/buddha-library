@@ -1317,7 +1317,9 @@
             popViewStateSilent();
         }
 
-        // ================= 2. UNIVERSAL SHIELD, DOCS CACHE & QUEUED SYNC =================
+       // ================= 2. FAST PARALLEL BATCH & DEBOUNCED SHIELD SYNC (v3.6) =================
+        let _syncDebounceTimer = null;
+
         function openBuddhaBigDB() {
             return new Promise((res, rej) => {
                 if (!window.indexedDB) { rej('No IDB'); return; }
@@ -1349,30 +1351,13 @@
             } catch (e) {}
             return cached;
         }
-        async function fetchAllStudentDocsInBackground() {
-            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
-            try {
-                const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
-                const res = await fetch(`${base}student_docs.json`);
-                if (!res.ok) return;
-                const mapData = await res.json();
-                if (mapData && typeof mapData === 'object') {
-                    Object.keys(mapData).forEach(k => {
-                        if (mapData[k] && typeof mapData[k] === 'object') {
-                            studentDocsCache[String(k)] = { ...(studentDocsCache[String(k)] || {}), ...mapData[k] };
-                        }
-                    });
-                    saveDocsCacheToIDB();
-                }
-            } catch (e) {}
-        }
         function showSyncBadge(text, bgClass, clickableRetry) {
             let b = document.getElementById('autoSyncStatusPill');
             if (!b) { b = document.createElement('div'); b.id = 'autoSyncStatusPill'; b.style.cssText = 'position:fixed;bottom:12px;right:12px;z-index:9999;transition:all 0.2s;'; document.body.appendChild(b); }
             b.className = `${bgClass} text-white text-[11px] font-extrabold px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5`;
             b.innerText = text; b.style.opacity = '1'; b.style.pointerEvents = clickableRetry ? 'auto' : 'none'; b.style.cursor = clickableRetry ? 'pointer' : 'default';
-            b.onclick = clickableRetry ? () => { syncAndSaveData(true); syncPersonalLedgerToFirebase(); } : null;
-            if (!clickableRetry && text.includes('Synced')) { clearTimeout(window._syncBadgeTimer); window._syncBadgeTimer = setTimeout(() => { b.style.opacity = '0'; }, 1800); }
+            b.onclick = clickableRetry ? () => { _executeCloudSyncNow(true); syncPersonalLedgerToFirebase(); } : null;
+            if (!clickableRetry && text.includes('Synced')) { clearTimeout(window._syncBadgeTimer); window._syncBadgeTimer = setTimeout(() => { b.style.opacity = '0'; }, 1600); }
         }
         function saveStudentsToBigDB(arr) {
             if (!Array.isArray(arr) || !arr.length) return;
@@ -1469,20 +1454,32 @@
             remoteArr.forEach(i => map.set(mk(i), i));
             return Array.from(map.values());
         }
+        // 12-12 बच्चों के पैरेलल बैच में तेज़ डॉक्यूमेंट अपलोड
         async function uploadDocsOneByOne(docsMap) {
             if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return true;
-            const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/', keys = Object.keys(docsMap);
-            for (let i = 0; i < keys.length; i++) {
-                const k = keys[i];
-                if (keys.length > 1) showSyncBadge(`📤 Syncing Docs (${i + 1}/${keys.length})...`, 'bg-indigo-700', false);
-                const r = await fetch(`${base}student_docs/${k}.json`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(docsMap[k]) });
-                if (!r.ok) return false;
+            const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+            const keys = Object.keys(docsMap);
+            const BATCH_SIZE = 12;
+            for (let i = 0; i < keys.length; i += BATCH_SIZE) {
+                const batch = keys.slice(i, i + BATCH_SIZE);
+                if (keys.length > 1) {
+                    const done = Math.min(i + BATCH_SIZE, keys.length);
+                    showSyncBadge(`⚡ Syncing Docs (${done}/${keys.length})...`, 'bg-indigo-700', false);
+                }
+                const results = await Promise.all(batch.map(k =>
+                    fetch(`${base}student_docs/${k}.json`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(docsMap[k])
+                    })
+                ));
+                if (results.some(r => !r.ok)) return false;
             }
             return true;
         }
-        async function syncAndSaveData(forceDocsUpload) {
+        function syncAndSaveData(forceDocsUpload) {
             if (!Array.isArray(students) || !students.length) { showSyncBadge('🛡️ Zero-Data Protected', 'bg-amber-600', false); return; }
-            const docsPatch = {}; let hasNewDocs = false;
+            const docsPatch = {};
             const nowTs = Date.now();
             students.forEach(s => {
                 const k = String(s.uniId), fp = _calcStudentFingerprint(s);
@@ -1495,23 +1492,42 @@
                         ...(s.aadhaarFront && s.aadhaarFront.length > 30 ? { aadhaarFront: s.aadhaarFront } : {}),
                         ...(s.aadhaarBack && s.aadhaarBack.length > 30 ? { aadhaarBack: s.aadhaarBack } : {})
                     };
-                    studentDocsCache[k] = pack; docsPatch[k] = pack; hasNewDocs = true;
+                    studentDocsCache[k] = pack; docsPatch[k] = pack;
                 } else if (forceDocsUpload && studentDocsCache[k] && (studentDocsCache[k].aadhaarFront || studentDocsCache[k].aadhaarBack || studentDocsCache[k].photoFull)) {
-                    docsPatch[k] = studentDocsCache[k]; hasNewDocs = true;
+                    docsPatch[k] = studentDocsCache[k];
                 }
                 delete s._docDirty; delete s.photoFull; delete s.aadhaarFront; delete s.aadhaarBack;
             });
             if (Object.keys(studentDocsCache).length) saveDocsCacheToIDB();
             saveStudentsToBigDB(students);
             updateDashboardStats();
-            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
 
+            if (!firebaseDbUrl) return;
+            window._queuedDocsPatch = { ...(window._queuedDocsPatch || {}), ...docsPatch };
+
+            // तुरंत लोकल सेव के बाद 1.1 सेकंड में बैकग्राउंड में क्लाउड सिंक (ताकि फ़ोन बिल्कुल हैंग न हो)
+            clearTimeout(_syncDebounceTimer);
+            if (forceDocsUpload) {
+                return _executeCloudSyncNow(true);
+            }
+            _syncDebounceTimer = setTimeout(() => { _executeCloudSyncNow(false); }, 1100);
+        }
+        async function _executeCloudSyncNow(forceDocsUpload) {
+            if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
             if (_isSyncing) { _pendingSync = true; return; }
             _isSyncing = true;
             showSyncBadge('⚡ Syncing...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+            const pendingDocs = window._queuedDocsPatch || {};
+            window._queuedDocsPatch = {};
             try {
-                if (hasNewDocs) { const ok = await uploadDocsOneByOne(docsPatch); if (!ok) throw new Error(); }
+                if (Object.keys(pendingDocs).length > 0) {
+                    const ok = await uploadDocsOneByOne(pendingDocs);
+                    if (!ok) {
+                        window._queuedDocsPatch = { ...pendingDocs, ...(window._queuedDocsPatch || {}) };
+                        throw new Error();
+                    }
+                }
                 const res = await fetch(base + 'library_data.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(students) });
                 if (!res.ok) throw new Error();
                 localStorage.removeItem('buddha_unsynced_pending');
@@ -1521,11 +1537,11 @@
                 showSyncBadge('⚠️ Offline (Auto-Retry Ready)', 'bg-red-600', true);
             } finally {
                 _isSyncing = false;
-                if (_pendingSync) { _pendingSync = false; syncAndSaveData(false); }
+                if (_pendingSync) { _pendingSync = false; _executeCloudSyncNow(false); }
             }
         }
         window.addEventListener('online', () => {
-            if (localStorage.getItem('buddha_unsynced_pending') === '1') { syncAndSaveData(true); syncPersonalLedgerToFirebase(); }
+            if (localStorage.getItem('buddha_unsynced_pending') === '1') { _executeCloudSyncNow(true); syncPersonalLedgerToFirebase(); }
         });
         async function syncPersonalLedgerToFirebase() {
             if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
@@ -1582,7 +1598,6 @@
                 } else if (students.length) syncAndSaveData(false);
             }).catch(() => {});
             fetchPersonalLedgerFromFirebase();
-            fetchAllStudentDocsInBackground();
         }
         function loadStudentsFromBigDBInBackground() {
             openBuddhaBigDB().then(db => {
