@@ -247,7 +247,7 @@
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-3">
                 <div onclick="openVacantModal()" class="bg-purple-50 p-2.5 rounded-xl shadow-sm border-l-4 border-purple-700 cursor-pointer hover:bg-purple-100 transition">
                     <p class="text-[10px] sm:text-[11px] text-purple-900 font-extrabold flex items-center justify-between"><span>💺 Vacant Finder</span> <span class="text-[9px] bg-purple-200 px-1.5 rounded">View</span></p>
-                    <h3 id="statVacantSummary" class="text-[11px] sm:text-xs font-extrabold text-purple-800 mt-0.5">S:250 | C:250 | L:90</h3>
+                    <h3 id="statVacantSummary" class="text-[11px] sm:text-xs font-extrabold text-purple-800 mt-0.5">S:170 | C:170 | L:73</h3>
                 </div>
 
                 <div onclick="openMyCollectionModal()" class="bg-teal-50 p-2.5 rounded-xl shadow-sm border-l-4 border-teal-700 cursor-pointer hover:bg-teal-100 transition">
@@ -303,24 +303,24 @@
                 <!-- Separate Resource Digits (S-, C-, L-, K-) without "(Optional)" clutter -->
                 <div class="sm:col-span-2 md:col-span-4 grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
                     <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">💺 Seat (1-250)</label>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">💺 Seat (1-170)</label>
                         <div class="flex items-center border bg-white rounded-lg overflow-hidden">
                             <span class="bg-red-900 text-white px-2.5 py-2 font-extrabold text-xs">S-</span>
-                            <input type="number" id="seatNo" min="1" max="250" class="w-full p-2 outline-none font-extrabold text-blue-800" placeholder="Digit">
+                            <input type="number" id="seatNo" min="1" max="170" class="w-full p-2 outline-none font-extrabold text-blue-800" placeholder="Digit">
                         </div>
                     </div>
                     <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">🪑 Chair (1-250)</label>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">🪑 Chair (1-170)</label>
                         <div class="flex items-center border bg-white rounded-lg overflow-hidden">
                             <span class="bg-red-900 text-white px-2.5 py-2 font-extrabold text-xs">C-</span>
-                            <input type="number" id="chairNo" min="1" max="250" class="w-full p-2 outline-none font-extrabold text-blue-800" placeholder="Digit">
+                            <input type="number" id="chairNo" min="1" max="170" class="w-full p-2 outline-none font-extrabold text-blue-800" placeholder="Digit">
                         </div>
                     </div>
                     <div>
-                        <label class="block text-[11px] font-bold text-indigo-800 mb-1">🗄️ Locker (1-90) [+₹50/M]</label>
+                        <label class="block text-[11px] font-bold text-indigo-800 mb-1">🗄️ Locker (1-73) [+₹50/M]</label>
                         <div class="flex items-center border-2 border-indigo-400 bg-white rounded-lg overflow-hidden">
                             <span class="bg-red-900 text-white px-2.5 py-2 font-extrabold text-xs">L-</span>
-                            <input type="number" id="lockerNo" min="1" max="90" oninput="onLockerInputChanged()" class="w-full p-2 outline-none font-extrabold text-blue-800" placeholder="Digit">
+                            <input type="number" id="lockerNo" min="1" max="73" oninput="onLockerInputChanged()" class="w-full p-2 outline-none font-extrabold text-blue-800" placeholder="Digit">
                         </div>
                     </div>
                     <div>
@@ -1007,7 +1007,7 @@
 
 <!-- ================= UNIFIED CLEAN ENGINE v3.8 POPUP ALERT + SHIFT SLOTS + FAST SINGLE-SYNC ================= -->
     <script>
-        const TOTAL_SEATS = 250, TOTAL_CHAIRS = 250, TOTAL_LOCKERS = 90;
+        const TOTAL_SEATS = 170, TOTAL_CHAIRS = 170, TOTAL_LOCKERS = 73;
         const ADMISSION_ONE_TIME_FEE = 200, LOCKER_MONTHLY_FEE = 50, LOCKER_SECURITY_DEPOSIT = 200;
         const ADMIN_MOBILE = "7050668855", LIBRARY_GSTIN = "10IMAPS7440N1ZQ", HSN_SAC_CODE = "999299";
         const _DEF_PIN_B64 = "NzA1MA==", _MSTR_PIN_B64 = "MjAyNg==";
@@ -3076,9 +3076,9 @@
                         <div>
                             <label class="block text-[10.5px] text-indigo-950 mb-1">📂 Resource Type चुनें:</label>
                             <select id="vacantSearchTypeSel" onchange="onVacantTypeDropdownChange(this.value)" class="w-full bg-white border border-indigo-300 p-2 rounded-lg text-xs font-extrabold text-slate-900">
-                                <option value="seat">💺 Seat No (S-1 to S-250)</option>
-                                <option value="chair">🪑 Chair No (C-1 to C-250)</option>
-                                <option value="locker">🗄️ Locker No (L-1 to L-90)</option>
+                                <option value="seat">💺 Seat No (S-1 to S-170)</option>
+                                <option value="chair">🪑 Chair No (C-1 to C-170)</option>
+                                <option value="locker">🗄️ Locker No (L-1 to L-73)</option>
                                 <option value="key">🔑 Key No (K-)</option>
                             </select>
                         </div>
