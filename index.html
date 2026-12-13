@@ -1005,7 +1005,7 @@
         </div>
     </div>
 
-<!-- ================= UNIFIED CLEAN ENGINE v3.5 COMPLETE (BUDDHA LIBRARY) ================= -->
+<!-- ================= UNIFIED CLEAN ENGINE v3.8 POPUP ALERT + SHIFT SLOTS + FAST SINGLE-SYNC ================= -->
     <script>
         const TOTAL_SEATS = 250, TOTAL_CHAIRS = 250, TOTAL_LOCKERS = 90;
         const ADMISSION_ONE_TIME_FEE = 200, LOCKER_MONTHLY_FEE = 50, LOCKER_SECURITY_DEPOSIT = 200;
@@ -1020,9 +1020,7 @@
             const emEl = document.getElementById('fbAuthEmail');
             const errEl = document.getElementById('fbAuthErrorMsg');
             if (errEl) errEl.classList.add('hidden');
-            if (emEl && !emEl.value && _fbAuthSession && _fbAuthSession.email) {
-                emEl.value = _fbAuthSession.email;
-            }
+            if (emEl && !emEl.value && _fbAuthSession && _fbAuthSession.email) emEl.value = _fbAuthSession.email;
             pushViewState();
             document.getElementById('firebaseAuthModal').classList.remove('hidden');
         }
@@ -1049,9 +1047,7 @@
                     body: JSON.stringify({ email, password, returnSecureToken: true })
                 });
                 const data = await res.json();
-                if (!res.ok || !data.idToken) {
-                    throw new Error((data && data.error && data.error.message) ? data.error.message : 'Login failed');
-                }
+                if (!res.ok || !data.idToken) throw new Error((data && data.error && data.error.message) ? data.error.message : 'Login failed');
                 _fbAuthSession = {
                     email: data.email || email,
                     idToken: data.idToken,
@@ -1137,18 +1133,10 @@
                 let resp = await _nativeFetch(buildReq(tok), init);
                 if (resp.status === 401 && _fbAuthSession && _fbAuthSession.refreshToken) {
                     const refreshed = await _refreshFbIdTokenIfNeeded(true);
-                    if (refreshed) {
-                        resp = await _nativeFetch(buildReq(refreshed), init);
-                    } else {
-                        _fbAuthSession.idToken = '';
-                        localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
-                        _promptFirebaseAuthModalIfNeeded();
-                    }
+                    if (refreshed) resp = await _nativeFetch(buildReq(refreshed), init);
+                    else { _fbAuthSession.idToken = ''; localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession)); _promptFirebaseAuthModalIfNeeded(); }
                 } else if (resp.status === 401) {
-                    if (_fbAuthSession) {
-                        _fbAuthSession.idToken = '';
-                        localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession));
-                    }
+                    if (_fbAuthSession) { _fbAuthSession.idToken = ''; localStorage.setItem('buddha_fb_auth_session', JSON.stringify(_fbAuthSession)); }
                     _promptFirebaseAuthModalIfNeeded();
                 }
                 return resp;
@@ -1165,7 +1153,7 @@
         let tempUploads = { photoThumb: '', photoFull: '', frontBase64: '', backBase64: '', rawStudent: '', rawFront: '', rawBack: '', dirty: false };
         let hindiNameCache = {}, deferredPwaPrompt = null, zoomModalRotation = 0, _appInitialized = false;
         let _isSyncing = false, _pendingSync = false, _isLedgerSyncing = false, _pendingLedgerSync = false;
-        let _searchTimer = null, _duesSearchTimer = null;
+        let _searchTimer = null, _duesSearchTimer = null, _syncDebounceTimer = null, _fullBackupTimer = null;
         let _studentFingerprintMap = new Map(), _modalNavDepth = 0, _ignorePopstateOnce = false;
         let myColFilterMode = 'All', myColSearchQuery = '', lastBreakdownPeriod = 'today';
         let currentPromiseFilter = 'All', duesSearchQuery = '';
@@ -1180,10 +1168,14 @@
         try { expenses = JSON.parse(localStorage.getItem('buddha_library_expenses') || '[]'); } catch(e) { expenses = []; }
         try { personalIncomes = JSON.parse(localStorage.getItem('buddha_library_personal_incomes') || '[]'); } catch(e) { personalIncomes = []; }
 
-        // ================= 1. HELPERS, SPLIT PAYMENT & DATE ENGINE =================
+        // ================= 1. HELPERS, SMART SHIFT-SLOT & POPUP CONFLICT ENGINE =================
         function _getSavedPin() { return localStorage.getItem('buddha_library_pin') || atob(_DEF_PIN_B64); }
         function _isValidPin(p) { return p === _getSavedPin() || p === atob(_MSTR_PIN_B64); }
         function getStudentIdxById(uid) { return students.findIndex(s => String(s.uniId) === String(uid)); }
+        function sanitize10DigitMobile(m) {
+            const digits = String(m || '').replace(/\D/g, '');
+            return digits.length >= 10 ? digits.slice(-10) : digits;
+        }
         function getPaymentSplit(p) {
             const tot = parseFloat(p && p.amount) || 0;
             if (!p) return { cash: 0, online: 0 };
@@ -1192,9 +1184,7 @@
             }
             const mStr = String(p.mode || '');
             const splitMatch = mStr.match(/Cash:\s*₹?([\d.]+)\s*\+\s*Online:\s*₹?([\d.]+)/i);
-            if (splitMatch) {
-                return { cash: parseFloat(splitMatch[1]) || 0, online: parseFloat(splitMatch[2]) || 0 };
-            }
+            if (splitMatch) return { cash: parseFloat(splitMatch[1]) || 0, online: parseFloat(splitMatch[2]) || 0 };
             return mStr.toLowerCase().includes('cash') ? { cash: tot, online: 0 } : { cash: 0, online: tot };
         }
         function addExact28DayMonths(s, m) {
@@ -1268,6 +1258,274 @@
             if (sh.includes('afternoon') || sh.includes('night') || sh.includes('400') || sh.includes('399')) return 400;
             return 300;
         }
+
+        // ---- 4 STANDARD SHIFT SLOTS & TIME-OVERLAP ENGINE ----
+        const STANDARD_4HR_SLOTS = [
+            { label: "Morning (06:00 AM - 10:00 AM)", intervals: [[360, 600]] },
+            { label: "Afternoon 1 (10:00 AM - 02:00 PM)", intervals: [[600, 840]] },
+            { label: "Afternoon 2 (02:00 PM - 06:00 PM)", intervals: [[840, 1080]] },
+            { label: "Night Shift (10:00 PM - 05:00 AM)", intervals: [[1320, 1440], [0, 300]] }
+        ];
+
+        function isFullDayOr24HrShift(shiftStr) {
+            const s = String(shiftStr || '').toLowerCase();
+            return s.includes('24 hour') || s.includes('24 hrs') || s.includes('day & night') ||
+                   s.includes('full day') || s.includes('12 hrs') || s.includes('06:00 am - 06:00 pm');
+        }
+
+        function getShiftIntervalsMinutes(shiftStr) {
+            const s = String(shiftStr || '').toLowerCase();
+            if (s.includes('24 hour') || s.includes('24 hrs') || s.includes('day & night')) return [[0, 1440]];
+            if (s.includes('full day') || s.includes('12 hrs') || s.includes('06:00 am - 06:00 pm')) return [[360, 1080]];
+            if (s.includes('morning') || s.includes('06:00 am - 10:00 am')) return [[360, 600]];
+            if (s.includes('afternoon 1') || s.includes('10:00 am - 02:00 pm')) return [[600, 840]];
+            if (s.includes('afternoon 2') || s.includes('02:00 pm - 06:00 pm')) return [[840, 1080]];
+            if (s.includes('night') || s.includes('10:00 pm - 05:00 am')) return [[1320, 1440], [0, 300]];
+            const m = s.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*[-–to]+\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+            if (m) {
+                const toMin = (h, min, ap) => {
+                    let hr = parseInt(h, 10) % 12;
+                    if (ap.toLowerCase() === 'pm') hr += 12;
+                    return hr * 60 + (parseInt(min || '0', 10));
+                };
+                const st = toMin(m[1], m[2], m[3]), en = toMin(m[4], m[5], m[6]);
+                if (en > st) return [[st, en]];
+                if (en < st) return [[st, 1440], [0, en]];
+            }
+            return [[0, 1440]];
+        }
+
+        function _intervalsOverlap(intA, intB) {
+            for (const [s1, e1] of intA) {
+                for (const [s2, e2] of intB) {
+                    if (Math.max(s1, s2) < Math.min(e1, e2)) return true;
+                }
+            }
+            return false;
+        }
+
+        function doShiftsOverlap(shiftA, shiftB) {
+            return _intervalsOverlap(getShiftIntervalsMinutes(shiftA), getShiftIntervalsMinutes(shiftB));
+        }
+
+        // किसी सीट या कुर्सी के सभी सक्रिय धारक और खाली समय स्लॉट निकालना
+        function getResourceSlotAnalysis(field, numStr, excludeUid) {
+            const cleanN = cleanResNum(numStr);
+            if (!cleanN) return { holders: [], freeSlots: [], hasFullDayFix: false };
+            const targetInt = parseInt(cleanN, 10);
+            const holders = students.filter(st => {
+                if (!st || st.isOut) return false;
+                if (excludeUid !== undefined && excludeUid !== null && String(st.uniId) === String(excludeUid)) return false;
+                const val = cleanResNum(st[field]);
+                return val !== '' && parseInt(val, 10) === targetInt;
+            });
+
+            const hasFullDayFix = holders.some(h => isFullDayOr24HrShift(h.shiftPlan));
+            const freeSlots = STANDARD_4HR_SLOTS.filter(slot => {
+                return !holders.some(h => _intervalsOverlap(slot.intervals, getShiftIntervalsMinutes(h.shiftPlan)));
+            }).map(slot => slot.label);
+
+            return { holders, freeSlots, hasFullDayFix };
+        }
+
+        function analyzeResourceAllocations({ seatNo, chairNo, lockerNo, shiftPlan, excludeUid }) {
+            const conflicts = [];
+            const partialNotices = [];
+            const sNum = cleanResNum(seatNo), cNum = cleanResNum(chairNo), lNum = cleanResNum(lockerNo);
+
+            if (sNum) {
+                const info = getResourceSlotAnalysis('seatNo', sNum, excludeUid);
+                const overlapping = info.holders.filter(h => doShiftsOverlap(shiftPlan, h.shiftPlan));
+                if (overlapping.length) {
+                    conflicts.push({ type: 'Seat', code: `S-${sNum}`, overlapping, freeSlots: info.freeSlots, hasFullDayFix: info.hasFullDayFix });
+                } else if (info.holders.length) {
+                    partialNotices.push({ type: 'Seat', code: `S-${sNum}`, holders: info.holders, freeSlots: info.freeSlots });
+                }
+            }
+
+            if (cNum) {
+                const info = getResourceSlotAnalysis('chairNo', cNum, excludeUid);
+                const overlapping = info.holders.filter(h => doShiftsOverlap(shiftPlan, h.shiftPlan));
+                if (overlapping.length) {
+                    conflicts.push({ type: 'Chair', code: `C-${cNum}`, overlapping, freeSlots: info.freeSlots, hasFullDayFix: info.hasFullDayFix });
+                } else if (info.holders.length) {
+                    partialNotices.push({ type: 'Chair', code: `C-${cNum}`, holders: info.holders, freeSlots: info.freeSlots });
+                }
+            }
+
+            if (lNum) {
+                const info = getResourceSlotAnalysis('lockerNo', lNum, excludeUid);
+                if (info.holders.length) {
+                    conflicts.push({ type: 'Locker', code: `L-${lNum}`, overlapping: info.holders, freeSlots: [], hasFullDayFix: true });
+                }
+            }
+
+            return { conflicts, partialNotices };
+        }
+
+        function showResourceConflictPopup(conflicts, selectedShiftLabel) {
+            let pop = document.getElementById('resourceConflictPopupModal');
+            if (!pop) {
+                pop = document.createElement('div');
+                pop.id = 'resourceConflictPopupModal';
+                pop.className = 'fixed inset-0 bg-black bg-opacity-85 z-50 flex items-center justify-center p-3 hidden no-print';
+                document.body.appendChild(pop);
+            }
+
+            const cardsHtml = conflicts.map(item => {
+                const icon = item.type === 'Seat' ? '💺' : (item.type === 'Chair' ? '🪑' : '🗄️');
+                const holdersHtml = item.overlapping.map(h => {
+                    const gLabel = h.gender === 'Female' ? '👧 लड़की (Girl)' : '👦 लड़का (Boy)';
+                    const fixBadge = isFullDayOr24HrShift(h.shiftPlan)
+                        ? `<span class="bg-amber-400 text-black px-2 py-0.5 rounded font-black text-[10px]">⭐ FULL DAY / FIX SEAT</span>`
+                        : `<span class="bg-indigo-100 text-indigo-900 px-2 py-0.5 rounded font-extrabold text-[10px]">⏱️ ${cleanShiftName(h.shiftPlan)}</span>`;
+                    const mob10 = sanitize10DigitMobile(h.mobile);
+                    return `
+                        <div class="bg-rose-50 border border-rose-300 p-2.5 rounded-xl mt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="theme-maroon-solid text-white px-2 py-0.5 rounded text-[10.5px] font-extrabold">ID: ${h.uniId}</span>
+                                    <b class="official-name-color uppercase font-extrabold text-xs sm:text-sm">${h.fullName}</b>
+                                    <span class="text-[10.5px] font-extrabold text-slate-700">(${gLabel})</span>
+                                </div>
+                                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-700">
+                                    ${fixBadge}
+                                    <span>• Valid: <b>${formatDisplayDate(h.validUpto)}</b></span>
+                                </div>
+                            </div>
+                            <div class="flex gap-1.5 shrink-0 text-[11px] font-extrabold">
+                                <a href="tel:${mob10}" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg no-underline shadow">📞 Call (${mob10})</a>
+                            </div>
+                        </div>`;
+                }).join('');
+
+                let freeHtml = '';
+                if (item.type === 'Locker') {
+                    freeHtml = `<div class="mt-2 bg-slate-800 text-yellow-300 p-2 rounded-lg text-[11px] font-extrabold">🔒 लॉकर 24 घंटे के लिए एक ही विद्यार्थी को मिलता है। कृपया कोई दूसरा खाली लॉकर चुनें।</div>`;
+                } else if (item.freeSlots && item.freeSlots.length > 0) {
+                    freeHtml = `<div class="mt-2 bg-emerald-50 border border-emerald-400 text-emerald-950 p-2.5 rounded-lg text-[11px] font-extrabold">✅ <b>${item.code}</b> आपकी चुनी शिफ्ट (<u>${cleanShiftName(selectedShiftLabel)}</u>) में बुक है, लेकिन इन शिफ्ट्स के लिए <b>खाली (Available)</b> है:<br><span class="text-emerald-800">• ${item.freeSlots.join('<br>• ')}</span></div>`;
+                } else {
+                    freeHtml = `<div class="mt-2 bg-amber-50 border border-amber-400 text-amber-950 p-2 rounded-lg text-[11px] font-extrabold">⚠️ <b>${item.code}</b> पूरे दिन (Full Day / सभी शिफ्ट्स) के लिए फिक्स बुक है — कोई भी स्लॉट खाली नहीं है।</div>`;
+                }
+
+                return `
+                    <div class="bg-white border-2 border-red-600 rounded-xl p-3 shadow-sm">
+                        <div class="text-xs sm:text-sm font-black text-red-800">${icon} ${item.code} पहले से रजिस्टर्ड / बुक है!</div>
+                        ${holdersHtml}
+                        ${freeHtml}
+                    </div>`;
+            }).join('');
+
+            pop.innerHTML = `
+                <div class="bg-slate-50 w-full max-w-lg rounded-2xl shadow-2xl border-2 border-red-700 overflow-hidden fade-in max-h-[90vh] flex flex-col">
+                    <div class="bg-red-800 text-white px-4 py-3 flex items-center justify-between">
+                        <h3 class="font-extrabold text-sm sm:text-base">🚨 डुप्लीकेट सीट / कुर्सी / लॉकर अलर्ट</h3>
+                        <button type="button" onclick="closeResourceConflictPopup()" class="bg-white text-red-800 px-2.5 py-1 rounded-lg text-xs font-extrabold">✖</button>
+                    </div>
+                    <div class="p-3.5 overflow-y-auto space-y-3 text-xs">
+                        <p class="font-bold text-slate-700">नीचे दिया गया संसाधन पहले से बुक है। आप संबंधित विद्यार्थी को कॉल करके बात कर सकते हैं या दूसरा खाली नंबर चुन सकते हैं:</p>
+                        ${cardsHtml}
+                    </div>
+                    <div class="p-3 bg-white border-t flex justify-end">
+                        <button type="button" onclick="closeResourceConflictPopup()" class="theme-maroon text-white px-5 py-2 rounded-xl text-xs font-extrabold shadow">ठीक है, समझ गया</button>
+                    </div>
+                </div>`;
+            pop.classList.remove('hidden');
+        }
+
+        function closeResourceConflictPopup() {
+            const pop = document.getElementById('resourceConflictPopupModal');
+            if (pop) pop.classList.add('hidden');
+        }
+
+        let _lastPopupKeySignature = '';
+        function checkAdmissionResourceConflictLive(triggerPopupOnConflict) {
+            let banner = document.getElementById('liveResourceConflictBanner');
+            const seatEl = document.getElementById('seatNo');
+            if (!seatEl) return;
+            const gridParent = seatEl.closest('.grid');
+            if (!banner && gridParent) {
+                banner = document.createElement('div');
+                banner.id = 'liveResourceConflictBanner';
+                banner.className = 'col-span-2 sm:col-span-4 hidden rounded-xl text-xs font-extrabold shadow-sm';
+                gridParent.appendChild(banner);
+            }
+            if (!banner) return;
+
+            const editIdx = document.getElementById('editIndex').value;
+            const exUid = (editIdx !== "" && students[parseInt(editIdx, 10)]) ? students[parseInt(editIdx, 10)].uniId : null;
+            const shiftVal = document.getElementById('shiftPlan').value;
+            const { conflicts, partialNotices } = analyzeResourceAllocations({
+                seatNo: document.getElementById('seatNo').value,
+                chairNo: document.getElementById('chairNo').value,
+                lockerNo: document.getElementById('lockerNo').value,
+                shiftPlan: shiftVal,
+                excludeUid: exUid
+            });
+
+            if (conflicts.length) {
+                const lines = conflicts.map(c => {
+                    const who = c.overlapping.map(h => `${h.gender === 'Female' ? '👧' : '👦'} ${h.fullName} (ID:${h.uniId}, ${cleanShiftName(h.shiftPlan)}, 📞${sanitize10DigitMobile(h.mobile)})`).join(' & ');
+                    const freeTxt = (c.type !== 'Locker' && c.freeSlots.length) ? ` | ✅ खाली समय: ${c.freeSlots.map(s => cleanShiftName(s)).join(', ')}` : ' | 🔒 कोई शिफ्ट खाली नहीं';
+                    return `• <b>${c.code}</b> पहले से बुक है ➔ ${who}${freeTxt}`;
+                });
+                banner.className = 'col-span-2 sm:col-span-4 bg-red-100 border-2 border-red-600 text-red-950 p-2.5 rounded-xl text-xs font-extrabold shadow-sm';
+                banner.innerHTML = `<div class="flex items-center justify-between gap-2 mb-1"><span>🚫 डुप्लीकेट बुकिंग अलर्ट (इस शिफ्ट में सेव नहीं होगा):</span><button type="button" onclick="showResourceConflictPopup(window._latestAdmConflicts||[], document.getElementById('shiftPlan').value)" class="bg-red-700 text-white px-2.5 py-0.5 rounded text-[10.5px]">📞 विवरण व कॉल</button></div>${lines.join('<br>')}`;
+                banner.classList.remove('hidden');
+                window._latestAdmConflicts = conflicts;
+
+                const sig = conflicts.map(c => `${c.code}:${c.overlapping.map(h => h.uniId).join(',')}`).join('|');
+                if (triggerPopupOnConflict && sig !== _lastPopupKeySignature) {
+                    _lastPopupKeySignature = sig;
+                    showResourceConflictPopup(conflicts, shiftVal);
+                }
+            } else if (partialNotices.length) {
+                _lastPopupKeySignature = '';
+                const pLines = partialNotices.map(p => {
+                    const hTxt = p.holders.map(h => `${h.gender === 'Female' ? '👧' : '👦'} ${h.fullName} (ID:${h.uniId}, ${cleanShiftName(h.shiftPlan)})`).join(', ');
+                    return `• <b>${p.code}</b> पहले से ${hTxt} के पास है, लेकिन आपकी चुनी शिफ्ट (<u>${cleanShiftName(shiftVal)}</u>) में <b>खाली (Available)</b> है! (अन्य खाली शिफ्ट: ${p.freeSlots.map(s => cleanShiftName(s)).join(', ')})`;
+                });
+                banner.className = 'col-span-2 sm:col-span-4 bg-emerald-50 border-2 border-emerald-500 text-emerald-950 p-2.5 rounded-xl text-xs font-extrabold shadow-sm';
+                banner.innerHTML = `✅ <b>शिफ्ट स्लॉट उपलब्ध है (बुक कर सकते हैं):</b><br>${pLines.join('<br>')}`;
+                banner.classList.remove('hidden');
+            } else {
+                _lastPopupKeySignature = '';
+                banner.innerHTML = '';
+                banner.classList.add('hidden');
+            }
+        }
+
+        function checkRenewLockerConflictLive(triggerPopup) {
+            const locEl = document.getElementById('renewLockerNo');
+            if (!locEl) return;
+            const wrap = locEl.closest('.grid');
+            let banner = document.getElementById('liveRenewLockerConflictBanner');
+            if (!banner && wrap) {
+                banner = document.createElement('div');
+                banner.id = 'liveRenewLockerConflictBanner';
+                banner.className = 'col-span-2 hidden bg-red-100 border-2 border-red-600 text-red-950 p-2 rounded-lg text-[11px] font-extrabold';
+                wrap.appendChild(banner);
+            }
+            if (!banner) return;
+            const uid = document.getElementById('renewStudentIdx').value;
+            const shiftVal = document.getElementById('renewShiftSelect').value;
+            const { conflicts } = analyzeResourceAllocations({
+                seatNo: '', chairNo: '',
+                lockerNo: locEl.value,
+                shiftPlan: shiftVal,
+                excludeUid: uid
+            });
+            if (conflicts.length) {
+                const who = conflicts[0].overlapping.map(h => `${h.gender === 'Female' ? '👧' : '👦'} ${h.fullName} (ID:${h.uniId}, 📞${sanitize10DigitMobile(h.mobile)})`).join(', ');
+                banner.innerHTML = `🚫 <b>${conflicts[0].code}</b> पहले से ${who} के नाम पर अलॉट है!`;
+                banner.classList.remove('hidden');
+                if (triggerPopup) showResourceConflictPopup(conflicts, shiftVal);
+            } else {
+                banner.innerHTML = '';
+                banner.classList.add('hidden');
+            }
+        }
+
         function getExpiredDailyDuesInfo(s, todayStr) {
             const oldDue = parseFloat(s.remainingDue) || 0;
             if (!s.validUpto || s.validUpto >= todayStr) return { expiredDays: 0, cappedDays: 0, accruedFee: 0, totalEstimatedDue: oldDue, isCapped: false, monthlyRate: 0 };
@@ -1299,10 +1557,7 @@
         function cleanShiftName(str) { return str ? str.split(' - ₹')[0].split(' — [')[0].replace(/^\d+\.\s*/, '').trim().replace('12 Hrs: ', '') : ''; }
 
         function pushViewState() {
-            try {
-                history.pushState({ blView: Date.now() }, '');
-                _modalNavDepth++;
-            } catch (e) {}
+            try { history.pushState({ blView: Date.now() }, ''); _modalNavDepth++; } catch (e) {}
         }
         function popViewStateSilent() {
             if (_modalNavDepth > 0) {
@@ -1317,9 +1572,7 @@
             popViewStateSilent();
         }
 
-       // ================= 2. FAST PARALLEL BATCH & DEBOUNCED SHIELD SYNC (v3.6) =================
-        let _syncDebounceTimer = null;
-
+        // ================= 2. INSTANT SINGLE-STUDENT PATCH + PARALLEL BATCH SYNC (v3.8) =================
         function openBuddhaBigDB() {
             return new Promise((res, rej) => {
                 if (!window.indexedDB) { rej('No IDB'); return; }
@@ -1356,8 +1609,8 @@
             if (!b) { b = document.createElement('div'); b.id = 'autoSyncStatusPill'; b.style.cssText = 'position:fixed;bottom:12px;right:12px;z-index:9999;transition:all 0.2s;'; document.body.appendChild(b); }
             b.className = `${bgClass} text-white text-[11px] font-extrabold px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5`;
             b.innerText = text; b.style.opacity = '1'; b.style.pointerEvents = clickableRetry ? 'auto' : 'none'; b.style.cursor = clickableRetry ? 'pointer' : 'default';
-            b.onclick = clickableRetry ? () => { _executeCloudSyncNow(true); syncPersonalLedgerToFirebase(); } : null;
-            if (!clickableRetry && text.includes('Synced')) { clearTimeout(window._syncBadgeTimer); window._syncBadgeTimer = setTimeout(() => { b.style.opacity = '0'; }, 1600); }
+            b.onclick = clickableRetry ? () => { _executeCloudSyncNow(true, true); syncPersonalLedgerToFirebase(); } : null;
+            if (!clickableRetry && text.includes('Synced')) { clearTimeout(window._syncBadgeTimer); window._syncBadgeTimer = setTimeout(() => { b.style.opacity = '0'; }, 1400); }
         }
         function saveStudentsToBigDB(arr) {
             if (!Array.isArray(arr) || !arr.length) return;
@@ -1454,12 +1707,11 @@
             remoteArr.forEach(i => map.set(mk(i), i));
             return Array.from(map.values());
         }
-        // 12-12 बच्चों के पैरेलल बैच में तेज़ डॉक्यूमेंट अपलोड
         async function uploadDocsOneByOne(docsMap) {
             if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return true;
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
             const keys = Object.keys(docsMap);
-            const BATCH_SIZE = 12;
+            const BATCH_SIZE = 15;
             for (let i = 0; i < keys.length; i += BATCH_SIZE) {
                 const batch = keys.slice(i, i + BATCH_SIZE);
                 if (keys.length > 1) {
@@ -1477,13 +1729,20 @@
             }
             return true;
         }
+
         function syncAndSaveData(forceDocsUpload) {
             if (!Array.isArray(students) || !students.length) { showSyncBadge('🛡️ Zero-Data Protected', 'bg-amber-600', false); return; }
             const docsPatch = {};
+            const changedStudentsMap = {};
             const nowTs = Date.now();
+
             students.forEach(s => {
                 const k = String(s.uniId), fp = _calcStudentFingerprint(s);
-                if (_studentFingerprintMap.get(k) !== fp || !s.updatedAt) { s.updatedAt = nowTs; _studentFingerprintMap.set(k, fp); }
+                if (_studentFingerprintMap.get(k) !== fp || !s.updatedAt) {
+                    s.updatedAt = nowTs;
+                    _studentFingerprintMap.set(k, fp);
+                    changedStudentsMap[k] = s;
+                }
                 const hasHeavy = (s.photoFull && s.photoFull.length > 30) || (s.aadhaarFront && s.aadhaarFront.length > 30) || (s.aadhaarBack && s.aadhaarBack.length > 30);
                 if (hasHeavy) {
                     const pack = {
@@ -1493,33 +1752,40 @@
                         ...(s.aadhaarBack && s.aadhaarBack.length > 30 ? { aadhaarBack: s.aadhaarBack } : {})
                     };
                     studentDocsCache[k] = pack; docsPatch[k] = pack;
+                    changedStudentsMap[k] = s;
                 } else if (forceDocsUpload && studentDocsCache[k] && (studentDocsCache[k].aadhaarFront || studentDocsCache[k].aadhaarBack || studentDocsCache[k].photoFull)) {
                     docsPatch[k] = studentDocsCache[k];
                 }
                 delete s._docDirty; delete s.photoFull; delete s.aadhaarFront; delete s.aadhaarBack;
             });
+
             if (Object.keys(studentDocsCache).length) saveDocsCacheToIDB();
             saveStudentsToBigDB(students);
             updateDashboardStats();
 
             if (!firebaseDbUrl) return;
             window._queuedDocsPatch = { ...(window._queuedDocsPatch || {}), ...docsPatch };
+            window._queuedStudentPatch = { ...(window._queuedStudentPatch || {}), ...changedStudentsMap };
 
-            // तुरंत लोकल सेव के बाद 1.1 सेकंड में बैकग्राउंड में क्लाउड सिंक (ताकि फ़ोन बिल्कुल हैंग न हो)
             clearTimeout(_syncDebounceTimer);
             if (forceDocsUpload) {
-                return _executeCloudSyncNow(true);
+                return _executeCloudSyncNow(true, true);
             }
-            _syncDebounceTimer = setTimeout(() => { _executeCloudSyncNow(false); }, 1100);
+            _syncDebounceTimer = setTimeout(() => { _executeCloudSyncNow(false, false); }, 250);
         }
-        async function _executeCloudSyncNow(forceDocsUpload) {
+
+        async function _executeCloudSyncNow(forceDocsUpload, forceFullArrayPut) {
             if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
             if (_isSyncing) { _pendingSync = true; return; }
             _isSyncing = true;
-            showSyncBadge('⚡ Syncing...', 'bg-blue-700', false);
             const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
             const pendingDocs = window._queuedDocsPatch || {};
+            const pendingStudents = window._queuedStudentPatch || {};
+            const changedCount = Object.keys(pendingStudents).length;
             window._queuedDocsPatch = {};
+            window._queuedStudentPatch = {};
+
+            showSyncBadge(changedCount === 1 ? '⚡ Fast Syncing 1 Student...' : '⚡ Syncing...', 'bg-blue-700', false);
             try {
                 if (Object.keys(pendingDocs).length > 0) {
                     const ok = await uploadDocsOneByOne(pendingDocs);
@@ -1528,20 +1794,51 @@
                         throw new Error();
                     }
                 }
-                const res = await fetch(base + 'library_data.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(students) });
-                if (!res.ok) throw new Error();
+
+                if (changedCount > 0 && changedCount <= 25 && !forceFullArrayPut) {
+                    const patchRes = await fetch(base + 'students_by_id.json', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(pendingStudents)
+                    });
+                    if (!patchRes.ok) {
+                        window._queuedStudentPatch = { ...pendingStudents, ...(window._queuedStudentPatch || {}) };
+                        throw new Error();
+                    }
+                    clearTimeout(_fullBackupTimer);
+                    _fullBackupTimer = setTimeout(() => {
+                        if (!students || !students.length) return;
+                        fetch(base + 'library_data.json', {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(students)
+                        }).catch(() => {});
+                    }, 3000);
+                } else if (changedCount > 25 || forceFullArrayPut || localStorage.getItem('buddha_unsynced_pending') === '1') {
+                    const allMap = {};
+                    students.forEach(st => { allMap[String(st.uniId)] = st; });
+                    const [res1, res2] = await Promise.all([
+                        fetch(base + 'library_data.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(students) }),
+                        fetch(base + 'students_by_id.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(allMap) })
+                    ]);
+                    if (!res1.ok || !res2.ok) throw new Error();
+                }
+
                 localStorage.removeItem('buddha_unsynced_pending');
-                showSyncBadge('✅ All Data Synced', 'bg-emerald-700', false);
+                showSyncBadge(changedCount === 1 ? '✅ 1 Record Synced' : '✅ All Data Synced', 'bg-emerald-700', false);
             } catch (err) {
                 localStorage.setItem('buddha_unsynced_pending', '1');
                 showSyncBadge('⚠️ Offline (Auto-Retry Ready)', 'bg-red-600', true);
             } finally {
                 _isSyncing = false;
-                if (_pendingSync) { _pendingSync = false; _executeCloudSyncNow(false); }
+                if (_pendingSync) { _pendingSync = false; _executeCloudSyncNow(false, false); }
             }
         }
         window.addEventListener('online', () => {
-            if (localStorage.getItem('buddha_unsynced_pending') === '1') { _executeCloudSyncNow(true); syncPersonalLedgerToFirebase(); }
+            if (localStorage.getItem('buddha_unsynced_pending') === '1') { _executeCloudSyncNow(true, true); syncPersonalLedgerToFirebase(); }
+        });
+        window.addEventListener('pagehide', () => {
+            if (Object.keys(window._queuedStudentPatch || {}).length > 0) _executeCloudSyncNow(false, false);
         });
         async function syncPersonalLedgerToFirebase() {
             if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
@@ -1585,17 +1882,27 @@
         }
         async function fetchFromFirebase() {
             if (!firebaseDbUrl || !(await _ensureFirebaseAuthReady())) return;
-            const url = (firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/') + 'library_data.json';
-            fetch(url).then(r => r.json()).then(data => {
-                if (Array.isArray(data) && data.length) {
-                    const beforeJson = JSON.stringify(students);
-                    students = mergeStudentArrays(students, data);
+            const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
+            Promise.all([
+                fetch(base + 'library_data.json').then(r => r.json()).catch(() => null),
+                fetch(base + 'students_by_id.json').then(r => r.json()).catch(() => null)
+            ]).then(([arrData, mapData]) => {
+                const beforeJson = JSON.stringify(students);
+                let remoteCombined = Array.isArray(arrData) ? arrData : [];
+                if (mapData && typeof mapData === 'object' && !Array.isArray(mapData)) {
+                    const mapArr = Object.values(mapData).filter(x => x && x.uniId !== undefined);
+                    remoteCombined = mergeStudentArrays(remoteCombined, mapArr);
+                }
+                if (remoteCombined.length) {
+                    students = mergeStudentArrays(students, remoteCombined);
                     normalizeStudentDates(); _refreshFingerprints(students); saveStudentsToBigDB(students);
                     renderStudentList(); updateDashboardStats();
-                    if (JSON.stringify(students) !== JSON.stringify(data) || beforeJson !== JSON.stringify(students) || localStorage.getItem('buddha_unsynced_pending') === '1') {
-                        syncAndSaveData(false);
+                    if (beforeJson !== JSON.stringify(students) || !mapData || localStorage.getItem('buddha_unsynced_pending') === '1') {
+                        _executeCloudSyncNow(false, true);
                     }
-                } else if (students.length) syncAndSaveData(false);
+                } else if (students.length) {
+                    _executeCloudSyncNow(false, true);
+                }
             }).catch(() => {});
             fetchPersonalLedgerFromFirebase();
         }
@@ -1707,6 +2014,21 @@
             const expCard = document.querySelector('div[onclick="openExpenseModal()"]');
             if (expCard) expCard.innerHTML = `<p class="text-[10px] sm:text-[11px] text-indigo-900 font-extrabold">💼 My Personal Income</p><h3 class="text-[11px] sm:text-xs font-extrabold text-indigo-800 mt-0.5">Income & Expense ➔</h3>`;
             ['keyNo', 'renewKeyNo'].forEach(id => { const el = document.getElementById(id); if (el) { el.type = 'text'; el.removeAttribute('min'); el.removeAttribute('max'); el.placeholder = 'e.g. 0908, B06'; } });
+            ['seatNo', 'chairNo'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && !el.dataset.conflictHooked) {
+                    el.dataset.conflictHooked = '1';
+                    el.addEventListener('input', () => checkAdmissionResourceConflictLive(false));
+                    el.addEventListener('change', () => checkAdmissionResourceConflictLive(true));
+                    el.addEventListener('blur', () => checkAdmissionResourceConflictLive(true));
+                }
+            });
+            const rLocEl = document.getElementById('renewLockerNo');
+            if (rLocEl && !rLocEl.dataset.conflictHooked) {
+                rLocEl.dataset.conflictHooked = '1';
+                rLocEl.addEventListener('input', () => checkRenewLockerConflictLive(false));
+                rLocEl.addEventListener('change', () => checkRenewLockerConflictLive(true));
+            }
             ['fullName', 'address', 'otherCourseInput'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) { el.removeAttribute('oninput'); el.addEventListener('blur', () => { el.value = toTitleCaseWords(el.value); }); }
@@ -1798,6 +2120,8 @@
         window.addEventListener('popstate', () => {
             if (_modalNavDepth > 0) _modalNavDepth--;
             if (_ignorePopstateOnce) { _ignorePopstateOnce = false; return; }
+            const popConflict = document.getElementById('resourceConflictPopupModal');
+            if (popConflict && !popConflict.classList.contains('hidden')) { popConflict.classList.add('hidden'); return; }
             const ids = ['firebaseAuthModal','customPromiseModal','zoomModal','cropModal','invoiceModal','idCardModal','renewModal','profileModal','reminderModal','promiseDefaulterModal','collectionBreakdownModal','myCollectionModal','vacantModal','birthdayModal','expenseModal','logoModal','founderModal','cloudModal'];
             for (const id of ids) {
                 const el = document.getElementById(id);
@@ -1831,6 +2155,7 @@
             document.getElementById('lockerMonthlyCheck').checked = (l !== "");
             if (!_isEditModeActive()) document.getElementById('lockerSecurityCheck').checked = (l !== "");
             recalcAdmissionBill(_isEditModeActive());
+            checkAdmissionResourceConflictLive(true);
         }
         function onLockerCheckboxToggled() { if (!document.getElementById('lockerMonthlyCheck').checked) document.getElementById('lockerSecurityCheck').checked = false; recalcAdmissionBill(_isEditModeActive()); }
         function update28DayValidity() {
@@ -1856,6 +2181,7 @@
             }
             document.getElementById('admissionBillBreakdown').innerHTML = `💡 <b>Bill Breakdown:</b> Shift (${m}M): ₹${shTot} + Adm: ₹${adm} + Locker: ₹${loc} + Sec: ₹${sec} + GST: ₹${gst} = <b class="text-red-800">Total ₹${tot}</b>`;
             recalcDuesOnly();
+            checkAdmissionResourceConflictLive(true);
         }
         function recalcDuesOnly() { document.getElementById('remainingDue').value = Math.max(0, (parseFloat(document.getElementById('totalBill').value) || 0) - (parseFloat(document.getElementById('paidNow').value) || 0)); }
         function toggleOtherCourseBox() { document.getElementById('otherCourseWrap').classList.toggle('hidden', document.getElementById('studyCourse').value !== 'Other'); }
@@ -1875,7 +2201,7 @@
                 ['admCashAmt', 'admOnlineAmt'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
                 ['student', 'front', 'back'].forEach(k => document.getElementById(`previewWrap-${k}`).classList.add('hidden'));
                 tempUploads = { photoThumb: '', photoFull: '', frontBase64: '', backBase64: '', rawStudent: '', rawFront: '', rawBack: '', dirty: false };
-                updateDobAgeDisplay(); update28DayValidity();
+                updateDobAgeDisplay(); update28DayValidity(); checkAdmissionResourceConflictLive(false);
                 window.scrollTo({ top: box.offsetTop - 20, behavior: 'smooth' });
             }
         }
@@ -1991,9 +2317,7 @@
                 const amt = parseFloat(item.amount) || 0;
                 const tb = parseFloat(item.totalBill) || 0;
                 const prevDue = (idx > 0 && typeof hist[idx - 1].dueAfter === 'number') ? (parseFloat(hist[idx - 1].dueAfter) || 0) : 0;
-                if (idx > 0 && tb > 0 && Math.abs(tb - (amt + prevDue)) < 1 && prevDue > 0) {
-                    return amt;
-                }
+                if (idx > 0 && tb > 0 && Math.abs(tb - (amt + prevDue)) < 1 && prevDue > 0) return amt;
                 return Math.max(tb, amt);
             });
             const totalBilled = billedList.reduce((sum, v) => sum + v, 0);
@@ -2007,8 +2331,8 @@
             const editIdx = document.getElementById('editIndex').value;
             const uniId = parseInt(document.getElementById('uniId').value, 10);
             const fullName = toTitleCaseWords(document.getElementById('fullName').value.trim());
-            const gender = document.getElementById('gender').value, mobile = document.getElementById('mobile').value.trim();
-            const guardianMobile = document.getElementById('guardianMobile').value.trim(), emailId = document.getElementById('emailId').value.trim();
+            const gender = document.getElementById('gender').value, mobile = sanitize10DigitMobile(document.getElementById('mobile').value);
+            const guardianMobile = sanitize10DigitMobile(document.getElementById('guardianMobile').value), emailId = document.getElementById('emailId').value.trim();
             const dob = document.getElementById('dob').value, address = toTitleCaseWords(document.getElementById('address').value.trim());
             const seatNo = cleanResNum(document.getElementById('seatNo').value), chairNo = cleanResNum(document.getElementById('chairNo').value);
             const lockerNo = cleanResNum(document.getElementById('lockerNo').value), keyNo = cleanKeyVal(document.getElementById('keyNo').value);
@@ -2034,19 +2358,20 @@
             if (isNaN(uniId) || uniId < 1 || uniId > 5000) { alert("❌ Invalid Unique ID (1-5000)!"); return; }
             if (!/^\d{10}$/.test(mobile)) { alert("❌ मोबाइल नंबर ठीक 10 अंकों का होना चाहिए!"); return; }
 
-            let warnings = [];
+            const exUid = (editIdx !== "" && students[parseInt(editIdx, 10)]) ? students[parseInt(editIdx, 10)].uniId : null;
             for (let i = 0; i < students.length; i++) {
                 if (editIdx !== "" && parseInt(editIdx, 10) === i) continue;
                 const st = students[i];
                 if (parseInt(st.uniId, 10) === uniId) { alert(`❌ Duplicate ID: ${uniId} पहले से "${st.fullName}" के नाम है।`); return; }
-                if (st.mobile === mobile) { alert(`❌ Duplicate Mobile (${mobile}) पहले से ID: ${st.uniId} (${st.fullName}) के नाम है।`); return; }
-                if (!st.isOut) {
-                    if (seatNo && cleanResNum(st.seatNo) === seatNo) warnings.push(`• सीट S-${seatNo} पहले से ID:${st.uniId} (${st.fullName}) के पास है`);
-                    if (chairNo && cleanResNum(st.chairNo) === chairNo) warnings.push(`• कुर्सी C-${chairNo} पहले से ID:${st.uniId} (${st.fullName}) के पास है`);
-                    if (lockerNo && cleanResNum(st.lockerNo) === lockerNo) warnings.push(`• लॉकर L-${lockerNo} पहले से ID:${st.uniId} (${st.fullName}) के पास है`);
-                }
+                if (sanitize10DigitMobile(st.mobile) === mobile) { alert(`❌ Duplicate Mobile (${mobile}) पहले से ID: ${st.uniId} (${st.fullName}) के नाम है।`); return; }
             }
-            if (warnings.length && !confirm(`⚠️ डुप्लीकेट संसाधन चेतावनी!\n\n${warnings.join('\n')}\n\nक्या आप फिर भी सेव करना चाहते हैं?`)) return;
+
+            // सख्त सीट / कुर्सी / लॉकर डुप्लीकेट जाँच (Full-Day Fix या Same Shift टकराने पर तुरंत पॉपअप + ब्लॉक)
+            const { conflicts } = analyzeResourceAllocations({ seatNo, chairNo, lockerNo, shiftPlan, excludeUid: exUid });
+            if (conflicts.length) {
+                showResourceConflictPopup(conflicts, shiftPlan);
+                return;
+            }
 
             const todayStr = new Date().toISOString().split('T')[0];
             if (editIdx !== "") {
@@ -2171,7 +2496,7 @@
                 else document.getElementById(`previewWrap-${k}`).classList.add('hidden');
             });
             ['studentPhotoInput', 'docFrontInput', 'docBackInput'].forEach(id => document.getElementById(id).value = '');
-            updateDobAgeDisplay();
+            updateDobAgeDisplay(); checkAdmissionResourceConflictLive(false);
             pushViewState();
             document.getElementById('admissionFormBox').classList.remove('hidden');
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2304,6 +2629,7 @@
                 const rem = s.reminderStats || { wa: 0, sms: 0, mail: 0 }, totRem = (rem.wa || 0) + (rem.sms || 0) + (rem.mail || 0);
                 const isFullyClear = (dueAmt <= 0 && isAct);
                 const showRedStrip = !s.isOut && (rawQuery || currentTab !== 'all') && (!isFullyClear || (s.promiseDate && s.promiseDate.trim() !== '')) && (dueAmt > 0 || (s.promiseDate && s.promiseDate.trim() !== '') || totRem > 0 || !isAct);
+                const isFixShift = isFullDayOr24HrShift(s.shiftPlan);
 
                 return `
                     <div class="bg-white p-3.5 rounded-2xl shadow-sm hover:shadow-md transition border-l-4 ${s.isOut ? 'border-slate-800 bg-slate-50/70' : (isAct ? (expSoon ? 'border-amber-500' : 'border-emerald-600') : 'border-rose-600')} flex flex-col justify-between">
@@ -2331,7 +2657,7 @@
                                     <span class="text-slate-300">|</span><span>📍 ${toTitleCaseWords(s.address || 'Patna')}</span>
                                 </p>
                                 <div class="flex flex-wrap items-center gap-2 text-[11px] mt-1.5 font-bold">
-                                    <span class="text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">⏱️ ${cleanShiftName(s.shiftPlan)}</span>
+                                    <span class="${isFixShift ? 'text-amber-950 bg-amber-100 border-amber-300' : 'text-indigo-900 bg-indigo-50 border-indigo-100'} px-2 py-0.5 rounded border">⏱️ ${cleanShiftName(s.shiftPlan)}${isFixShift ? ' ⭐' : ''}</span>
                                     <span class="bg-slate-50 px-2 py-0.5 rounded border border-slate-200">💺 ${formatResDualColorHtml(s)}</span>
                                 </div>
                                 <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] mt-2 pt-1.5 border-t border-slate-200">
@@ -2394,6 +2720,7 @@
                 if (firebaseDbUrl) {
                     const base = firebaseDbUrl.endsWith('/') ? firebaseDbUrl : firebaseDbUrl + '/';
                     fetch(`${base}student_docs/${s.uniId}.json`, { method: 'DELETE' }).catch(() => {});
+                    fetch(`${base}students_by_id/${s.uniId}.json`, { method: 'DELETE' }).catch(() => {});
                 }
                 students.splice(index, 1); syncAndSaveData(false); renderStudentList(); alert(`✅ ID: ${s.uniId} deleted.`);
             } else if (p !== null) alert("❌ ID mismatch! Record safe.");
@@ -2418,9 +2745,11 @@
                 const expInf = (!s.isOut && s.validUpto && s.validUpto < todayStr) ? getExpiredDailyDuesInfo(s, todayStr) : null;
                 const estDue = s.isOut ? ((s.outDueAmount !== undefined && s.outDueAmount !== null) ? parseFloat(s.outDueAmount) : oldD) : Math.max(oldD, expInf ? expInf.totalEstimatedDue : 0);
                 if (estDue > 0 || hasP) { trueDues += estDue; dueCnt++; }
-                const sn = parseInt(cleanResNum(s.seatNo), 10); if (sn >= 1 && sn <= TOTAL_SEATS) uS.add(sn);
-                const cn = parseInt(cleanResNum(s.chairNo), 10); if (cn >= 1 && cn <= TOTAL_CHAIRS) uC.add(cn);
-                const ln = parseInt(cleanResNum(s.lockerNo), 10); if (ln >= 1 && ln <= TOTAL_LOCKERS) uL.add(ln);
+                if (!s.isOut) {
+                    const sn = parseInt(cleanResNum(s.seatNo), 10); if (sn >= 1 && sn <= TOTAL_SEATS) uS.add(sn);
+                    const cn = parseInt(cleanResNum(s.chairNo), 10); if (cn >= 1 && cn <= TOTAL_CHAIRS) uC.add(cn);
+                    const ln = parseInt(cleanResNum(s.lockerNo), 10); if (ln >= 1 && ln <= TOTAL_LOCKERS) uL.add(ln);
+                }
                 (s.paymentHistory || []).forEach(p => {
                     const a = parseFloat(p.amount) || 0, d = p.date || ''; if (a <= 0) return;
                     if (d === todayStr) { cT += a; cntT++; }
@@ -2450,22 +2779,17 @@
             _duesLastAnchorUid = uid ? String(uid) : _duesLastAnchorUid;
             _duesLastScrollTop = area ? area.scrollTop : _duesLastScrollTop;
         }
-
         function _restoreDuesAnchorPosition() {
             const area = document.getElementById('duesTrackerScrollArea');
             if (!area) return;
             requestAnimationFrame(() => {
                 if (_duesLastAnchorUid) {
                     const card = area.querySelector(`[data-dues-uid="${_duesLastAnchorUid}"]`);
-                    if (card) {
-                        card.scrollIntoView({ behavior: 'auto', block: 'center' });
-                        return;
-                    }
+                    if (card) { card.scrollIntoView({ behavior: 'auto', block: 'center' }); return; }
                 }
                 area.scrollTop = _duesLastScrollTop;
             });
         }
-
         function filterPromiseList(t) { currentPromiseFilter = t; _duesLastAnchorUid = null; renderDuesTrackerBody(); }
         function onDuesSearchInput(v) {
             duesSearchQuery = (v || '').trim();
@@ -2738,7 +3062,7 @@
             alert("✅ Payment, Bill, Due & Personal Income updated!");
         }
 
-        // ---- SMART VACANT FINDER WITH RESOURCE DROPDOWN & NUMBER SEARCH ----
+        // ---- SMART VACANT FINDER WITH SHIFT-SLOT AVAILABILITY & CALL ----
         function _ensureVacantSearchUi() {
             const modal = document.getElementById('vacantModal');
             if (!modal) return;
@@ -2759,7 +3083,7 @@
                             </select>
                         </div>
                         <div class="sm:col-span-2">
-                            <label class="block text-[10.5px] text-indigo-950 mb-1">🔍 नंबर डालकर खोजें (किस बच्चे के नाम पर है):</label>
+                            <label class="block text-[10.5px] text-indigo-950 mb-1">🔍 नंबर डालकर खोजें (किस बच्चे के नाम पर है और किस शिफ्ट में खाली है):</label>
                             <div class="flex items-center gap-1.5">
                                 <input type="text" id="vacantSearchNumInp" oninput="searchVacantResourceHolder()" placeholder="जैसे: 12, 45, 108..." class="w-full bg-white border border-indigo-300 p-2 rounded-lg text-xs font-extrabold text-slate-900 outline-none">
                                 <button type="button" onclick="clearVacantSearch()" class="bg-slate-300 hover:bg-slate-400 text-slate-800 px-3 py-2 rounded-lg text-xs font-extrabold">✖</button>
@@ -2820,31 +3144,44 @@
             if (!matches.length) {
                 resBox.innerHTML = `
                     <div class="bg-emerald-50 border-2 border-emerald-400 text-emerald-950 p-3 rounded-xl flex items-center justify-between gap-2 text-xs font-extrabold">
-                        <span>🟢 <b class="text-emerald-800">${prefix}${cleanQuery}</b> अभी पूरी तरह <b class="underline">VACANT (खाली)</b> है! किसी भी नए छात्र को अलॉट कर सकते हैं।</span>
+                        <span>🟢 <b class="text-emerald-800">${prefix}${cleanQuery}</b> अभी सभी शिफ्ट्स (Full Day / 4-4 Hrs) के लिए पूरी तरह <b class="underline">VACANT (खाली)</b> है!</span>
                     </div>`;
                 return;
             }
 
+            let slotBannerHtml = '';
+            if (type === 'seat' || type === 'chair') {
+                const slotInfo = getResourceSlotAnalysis(field, cleanQuery, null);
+                if (slotInfo.freeSlots.length > 0) {
+                    slotBannerHtml = `<div class="bg-emerald-50 border-2 border-emerald-500 text-emerald-950 p-2.5 rounded-xl text-xs font-extrabold">✅ <b>${prefix}${cleanQuery}</b> इन शिफ्ट्स के लिए खाली है (अलॉट कर सकते हैं): <span class="text-emerald-800 underline">${slotInfo.freeSlots.map(s => cleanShiftName(s)).join(' | ')}</span></div>`;
+                } else {
+                    slotBannerHtml = `<div class="bg-amber-50 border-2 border-amber-500 text-amber-950 p-2.5 rounded-xl text-xs font-extrabold">⭐ <b>${prefix}${cleanQuery}</b> पूरे दिन (Full Day / सभी स्लॉट्स) के लिए बुक है — कोई स्लॉट खाली नहीं है।</div>`;
+                }
+            }
+
             const today = new Date().toISOString().split('T')[0];
-            resBox.innerHTML = matches.map(s => {
+            const cardsHtml = matches.map(s => {
                 const isAct = s.validUpto >= today;
                 const expInf = !isAct ? getExpiredDailyDuesInfo(s, today) : null;
                 const due = isAct ? (parseFloat(s.remainingDue) || 0) : expInf.totalEstimatedDue;
                 const av = s.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(s.fullName)}&background=5c061c&color=fff&bold=true`;
                 const waAsk = `नमस्ते ${s.fullName} जी (ID: ${s.uniId}) 🙏\nबुद्धा लाइब्रेरी में आपके नाम से रजिस्टर्ड *${prefix}${cleanQuery}* के संबंध में जानकारी लेनी थी। कृपया संपर्क करें या लाइब्रेरी में बात करें। धन्यवाद! - बुद्धा लाइब्रेरी (7050668855)`;
+                const mob10 = sanitize10DigitMobile(s.mobile);
+                const isFix = isFullDayOr24HrShift(s.shiftPlan);
                 return `
                     <div class="bg-white border-2 border-rose-500 p-3 rounded-xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs">
                         <div class="flex items-center gap-3 min-w-0">
                             <img src="${av}" class="w-14 h-14 rounded-xl face-focus-thumb border shadow-sm shrink-0">
                             <div class="min-w-0">
                                 <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="bg-rose-600 text-white px-2 py-0.5 rounded font-extrabold text-[11px]">🔴 ${prefix}${cleanQuery} Occupied</span>
+                                    <span class="bg-rose-600 text-white px-2 py-0.5 rounded font-extrabold text-[11px]">🔴 ${prefix}${cleanQuery} (${s.gender === 'Female' ? '👧 Girl' : '👦 Boy'})</span>
                                     <span class="theme-maroon-solid text-white px-2 py-0.5 rounded font-extrabold text-[11px]">ID: ${s.uniId}</span>
                                     <b class="official-name-color uppercase font-extrabold text-sm">${s.fullName}</b>
+                                    ${isFix ? `<span class="bg-amber-400 text-black px-2 py-0.5 rounded font-black text-[10px]">⭐ FIX / FULL DAY</span>` : ''}
                                 </div>
                                 <p class="text-[11px] font-bold text-slate-700 mt-1">
-                                    📞 <a href="tel:${s.mobile}" class="text-blue-700 underline font-extrabold">${s.mobile}</a>
-                                    ${s.guardianMobile ? ` | 🏠 <a href="tel:${s.guardianMobile}" class="text-indigo-700 underline">${s.guardianMobile}</a>` : ''}
+                                    📞 <a href="tel:${mob10}" class="text-blue-700 underline font-extrabold">${mob10}</a>
+                                    ${s.guardianMobile ? ` | 🏠 <a href="tel:${sanitize10DigitMobile(s.guardianMobile)}" class="text-indigo-700 underline">${sanitize10DigitMobile(s.guardianMobile)}</a>` : ''}
                                     | 📍 ${s.address || 'Patna'}
                                 </p>
                                 <p class="text-[11px] font-bold text-slate-600 mt-0.5">
@@ -2853,12 +3190,14 @@
                             </div>
                         </div>
                         <div class="flex flex-wrap sm:flex-col gap-1.5 shrink-0 text-[11px] font-extrabold">
-                            <a href="tel:${s.mobile}" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg text-center no-underline shadow">📞 Call Student</a>
+                            <a href="tel:${mob10}" class="bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg text-center no-underline shadow">📞 Call Student</a>
                             <button type="button" onclick="closeVacantModal();openProfileById(${s.uniId});" class="bg-purple-700 hover:bg-purple-600 text-white px-3 py-1.5 rounded-lg shadow">👤 Open Profile</button>
-                            <a href="https://wa.me/91${s.mobile}?text=${encodeURIComponent(waAsk)}" target="_blank" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1 rounded-lg text-center no-underline shadow">💬 WhatsApp</a>
+                            <a href="https://wa.me/91${mob10}?text=${encodeURIComponent(waAsk)}" target="_blank" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1 rounded-lg text-center no-underline shadow">💬 WhatsApp</a>
                         </div>
                     </div>`;
             }).join('');
+
+            resBox.innerHTML = `<div class="space-y-2">${slotBannerHtml}${cardsHtml}</div>`;
         }
 
         function openVacantModal() {
@@ -2877,19 +3216,27 @@
             }
             ['seat', 'chair', 'locker'].forEach(t => document.getElementById(`vTab-${t}`).className = t === type ? "px-3 py-1.5 rounded-lg text-xs font-extrabold theme-maroon text-white" : "px-3 py-1.5 rounded-lg text-xs font-extrabold bg-slate-200 text-slate-700");
             const max = type === 'locker' ? TOTAL_LOCKERS : TOTAL_SEATS, pre = type === 'locker' ? 'L-' : (type === 'chair' ? 'C-' : 'S-'), fld = type === 'locker' ? 'lockerNo' : (type === 'chair' ? 'chairNo' : 'seatNo');
-            const occ = {};
+            const occMap = {};
             students.forEach(s => {
                 if (s.isOut) return;
                 const n = parseInt(cleanResNum(s[fld]), 10);
-                if (n >= 1 && n <= max) occ[n] = s;
+                if (n >= 1 && n <= max) {
+                    if (!occMap[n]) occMap[n] = [];
+                    occMap[n].push(s);
+                }
             });
-            document.getElementById('vacantStatsBar').innerHTML = `Total: <b>${max}</b> | 🟢 Vacant: <b class="text-emerald-700">${max - Object.keys(occ).length}</b> | 🔴 Occupied: <b class="text-rose-600">${Object.keys(occ).length}</b>`;
+            const occCount = Object.keys(occMap).length;
+            document.getElementById('vacantStatsBar').innerHTML = `Total: <b>${max}</b> | 🟢 Vacant: <b class="text-emerald-700">${max - occCount}</b> | 🔴 Occupied / Partial: <b class="text-rose-600">${occCount}</b>`;
             const g = document.getElementById('vacantGridBox'); g.innerHTML = '';
             for (let i = 1; i <= max; i++) {
-                const h = occ[i], b = document.createElement('div');
-                if (h) {
-                    b.className = "bg-rose-100 border border-rose-400 text-rose-900 p-1.5 rounded-lg text-center cursor-pointer";
-                    b.innerHTML = `<div class="text-xs font-extrabold"><span class="text-red-800">${pre}</span><span class="text-blue-900">${i}</span></div><div class="text-[9px] truncate font-bold">ID:${h.uniId}</div>`;
+                const listAtSlot = occMap[i], b = document.createElement('div');
+                if (listAtSlot && listAtSlot.length) {
+                    const hasFix = listAtSlot.some(x => isFullDayOr24HrShift(x.shiftPlan));
+                    const idLabel = listAtSlot.map(x => `ID:${x.uniId}`).join(',');
+                    b.className = (type === 'locker' || hasFix)
+                        ? "bg-rose-100 border border-rose-400 text-rose-900 p-1.5 rounded-lg text-center cursor-pointer"
+                        : "bg-amber-100 border border-amber-400 text-amber-950 p-1.5 rounded-lg text-center cursor-pointer";
+                    b.innerHTML = `<div class="text-xs font-extrabold"><span class="text-red-800">${pre}</span><span class="text-blue-900">${i}</span></div><div class="text-[9px] truncate font-bold">${idLabel}</div>`;
                     b.onclick = () => {
                         const inp = document.getElementById('vacantSearchNumInp');
                         if (inp) { inp.value = String(i); searchVacantResourceHolder(); }
@@ -2962,7 +3309,7 @@
             } catch (e) { btn.innerText = "📤 Share ID Card"; }
         }
 
-        function onRenewLockerChanged() { document.getElementById('renewLockerMonthCheck').checked = (cleanResNum(document.getElementById('renewLockerNo').value) !== ""); recalcRenewalBill(false); }
+        function onRenewLockerChanged() { document.getElementById('renewLockerMonthCheck').checked = (cleanResNum(document.getElementById('renewLockerNo').value) !== ""); recalcRenewalBill(false); checkRenewLockerConflictLive(true); }
         function onRenewLockerCheckToggled() { if (!document.getElementById('renewLockerMonthCheck').checked) document.getElementById('renewLockerSecCheck').checked = false; recalcRenewalBill(false); }
         function openRenewById(uid) {
             const index = getStudentIdxById(uid); if (index === -1) return;
@@ -2989,7 +3336,7 @@
             const totM = (s.paymentHistory || []).reduce((sum, p) => sum + (parseInt(p.months, 10) || 1), 0);
             const tDays = s.admissionDate ? Math.floor((new Date() - new Date(s.admissionDate)) / 86400000) : 0;
             document.getElementById('renewBonusWrap').classList.toggle('hidden', !(totM >= 5 || tDays >= 160));
-            recalcRenewalDates(); recalcRenewalBill(false);
+            recalcRenewalDates(); recalcRenewalBill(false); checkRenewLockerConflictLive(false);
             pushViewState(); document.getElementById('renewModal').classList.remove('hidden');
         }
         function closeRenewModal() { hideModalAndCleanupHistory('renewModal'); }
@@ -3015,6 +3362,7 @@
                 document.getElementById('renCashAmt').value = Math.max(0, paidVal - o);
             }
             recalcRenewDue();
+            checkRenewLockerConflictLive(false);
         }
         function recalcRenewDue() { document.getElementById('renewDueAmt').value = Math.max(0, (parseFloat(document.getElementById('renewBillAmt').value) || 0) - (parseFloat(document.getElementById('renewPaidAmt').value) || 0)); }
         function confirmRenewalSubmit() {
@@ -3023,6 +3371,20 @@
             const sd = document.getElementById('renewShiftSelect');
             const newShift = sd.value, shiftRate = parseFloat(sd.options[sd.selectedIndex].getAttribute('data-rate')) || 300;
             const hasL = document.getElementById('renewLockerMonthCheck').checked;
+            const newLocker = hasL ? cleanResNum(document.getElementById('renewLockerNo').value) : '';
+
+            const { conflicts } = analyzeResourceAllocations({
+                seatNo: s.seatNo,
+                chairNo: s.chairNo,
+                lockerNo: newLocker,
+                shiftPlan: newShift,
+                excludeUid: uid
+            });
+            if (conflicts.length) {
+                showResourceConflictPopup(conflicts, newShift);
+                return;
+            }
+
             const startD = document.getElementById('renewStartDate').value, months = parseInt(document.getElementById('renewMonths').value, 10) || 1;
             const newValid = document.getElementById('renewNewValid').value || addExact28DayMonths(startD, months);
             const billD = document.getElementById('renewBillDate').value || new Date().toISOString().split('T')[0];
@@ -3030,7 +3392,7 @@
             const sp = readSplitPaymentFromUi('renewPayMode', 'renCashAmt', 'renOnlineAmt', rawPaid);
             const paidAmt = sp.paid, newDue = Math.max(0, billAmt - paidAmt), pD = document.getElementById('renewPromiseDate').value;
             s.isOut = false; delete s.outDueAmount; s.shiftPlan = newShift; s._shiftRate = shiftRate;
-            s.lockerNo = hasL ? cleanResNum(document.getElementById('renewLockerNo').value) : '';
+            s.lockerNo = newLocker;
             s.keyNo = hasL ? cleanKeyVal(document.getElementById('renewKeyNo').value) : '';
             if (document.getElementById('renewLockerSecCheck').checked) s.lockerSecurityPaid = (parseFloat(s.lockerSecurityPaid) || 0) + LOCKER_SECURITY_DEPOSIT;
             s.cycleStartDate = startD; s.validUpto = newValid;
@@ -3426,6 +3788,7 @@
             if (index === -1) return;
             _captureDuesAnchor(uid);
             const s = students[index];
+            const mob10 = sanitize10DigitMobile(s.mobile);
             const today = new Date().toISOString().split('T')[0];
             if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
 
@@ -3435,8 +3798,8 @@
             const hi = _getHindiNameInstant(s.fullName);
 
             const targetUrl = (channel === 'wa')
-                ? `https://wa.me/91${s.mobile}?text=${encodeURIComponent(_buildPoliteEscalationMessage(hi, s, due, expI, nextCount, false))}`
-                : `sms:+91${s.mobile}?body=${encodeURIComponent(_buildPoliteEscalationMessage(hi, s, due, expI, nextCount, true))}`;
+                ? `https://wa.me/91${mob10}?text=${encodeURIComponent(_buildPoliteEscalationMessage(hi, s, due, expI, nextCount, false))}`
+                : `sms:+91${mob10}?body=${encodeURIComponent(_buildPoliteEscalationMessage(hi, s, due, expI, nextCount, true))}`;
 
             window.open(targetUrl, channel === 'wa' ? '_blank' : '_self');
 
@@ -3465,11 +3828,11 @@
         async function openReminderById(uid) {
             const index = getStudentIdxById(uid); if (index === -1) return;
             _captureDuesAnchor(uid);
-            const s = students[index], today = new Date().toISOString().split('T')[0]; if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
+            const s = students[index], mob10 = sanitize10DigitMobile(s.mobile), today = new Date().toISOString().split('T')[0]; if (!s.reminderStats) s.reminderStats = { wa: 0, sms: 0, mail: 0 };
             const { expI, due } = _getStudentReminderDueContext(s, today);
-            document.getElementById('reminderStudentLabel').innerHTML = `ID: ${s.uniId} — ${s.fullName} (<a href="tel:${s.mobile}" class="text-blue-700 underline">📞 ${s.mobile}</a>)`;
+            document.getElementById('reminderStudentLabel').innerHTML = `ID: ${s.uniId} — ${s.fullName} (<a href="tel:${mob10}" class="text-blue-700 underline">📞 ${mob10}</a>)`;
             const gc = document.getElementById('reminderGuardianCall');
-            if (s.guardianMobile) { gc.innerHTML = `🏠 Guardian: <a href="tel:${s.guardianMobile}" class="underline text-indigo-800">📞 ${s.guardianMobile}</a>`; gc.classList.remove('hidden'); } else gc.classList.add('hidden');
+            if (s.guardianMobile) { const gm10 = sanitize10DigitMobile(s.guardianMobile); gc.innerHTML = `🏠 Guardian: <a href="tel:${gm10}" class="underline text-indigo-800">📞 ${gm10}</a>`; gc.classList.remove('hidden'); } else gc.classList.add('hidden');
 
             const remBox = document.querySelector('#reminderModal .bg-white');
             const closeBtn = remBox ? remBox.querySelector('button[onclick*="reminderModal"]') : null;
@@ -3515,19 +3878,19 @@
             document.getElementById('remBtnWhatsapp').onclick = () => {
                 const txt = document.getElementById('reminderTextBox').value;
                 markSentAndKeepAnchor('wa');
-                window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(txt)}`, '_blank');
+                window.open(`https://wa.me/91${mob10}?text=${encodeURIComponent(txt)}`, '_blank');
             };
             document.getElementById('remBtnSms').onclick = () => {
                 const txt = document.getElementById('reminderTextBox').value;
                 markSentAndKeepAnchor('sms');
-                window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(txt)}`, '_self');
+                window.open(`sms:+91${mob10}?body=${encodeURIComponent(txt)}`, '_self');
             };
             if (smsAutoBtn) {
                 smsAutoBtn.onclick = () => {
                     const cnt = getNextCount();
                     markSentAndKeepAnchor('sms');
                     const shortMsg = _buildPoliteEscalationMessage(hi, s, due, expI, cnt, true);
-                    window.open(`sms:+91${s.mobile}?body=${encodeURIComponent(shortMsg)}`, '_self');
+                    window.open(`sms:+91${mob10}?body=${encodeURIComponent(shortMsg)}`, '_self');
                 };
             }
             document.getElementById('remBtnGmail').onclick = () => {
@@ -3550,9 +3913,9 @@
         function closeBirthdayModal() { hideModalAndCleanupHistory('birthdayModal'); }
         async function sendHindiBirthdayWishById(uid) {
             const idx = getStudentIdxById(uid); if (idx === -1) return;
-            const s = students[idx], hi = await toHindiName(s.fullName);
+            const s = students[idx], hi = await toHindiName(s.fullName), mob10 = sanitize10DigitMobile(s.mobile);
             s.lastBdayWishYear = new Date().toISOString().split('T')[0].slice(0, 4); syncAndSaveData(false); openBirthdayModal();
-            window.open(`https://wa.me/91${s.mobile}?text=${encodeURIComponent(`प्रिय ${hi}, नमस्ते! 🎂🎉\n*बुद्धा लाइब्रेरी* परिवार की ओर से जन्मदिन की हार्दिक शुभकामनाएँ! 🌟📚\n📍 कच्ची दरगाह, पटना | 📞 7050668855`)}`, '_blank');
+            window.open(`https://wa.me/91${mob10}?text=${encodeURIComponent(`प्रिय ${hi}, नमस्ते! 🎂🎉\n*बुद्धा लाइब्रेरी* परिवार की ओर से जन्मदिन की हार्दिक शुभकामनाएँ! 🌟📚\n📍 कच्ची दरगाह, पटना | 📞 7050668855`)}`, '_blank');
         }
         async function zoomStudentPhotoById(uid) {
             const idx = getStudentIdxById(uid); if (idx === -1) return;
@@ -3663,7 +4026,7 @@
                         }
                         normalizeStudentDates();
                         _refreshFingerprints(students);
-                        await syncAndSaveData(false);
+                        await _executeCloudSyncNow(false, true);
                         syncPersonalLedgerToFirebase();
                         renderStudentList();
                         alert(`✅ सुरक्षित रीस्टोर पूरा!\n• कुल बच्चे: ${students.length}\n• दस्तावेज़ रिकवर: ${restoredDocsCount} बच्चों के\n• नाम, मोबाइल, DOB, पता, फीस और Promise Date सभी सुरक्षित व सिंक हो गए!`);
